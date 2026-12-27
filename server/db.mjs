@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { ownerOf } from './logic.mjs';
 
 export const DATA = path.resolve(process.env.JH_DATA || path.join(import.meta.dirname, '..', 'data'));
 mkdirSync(path.join(DATA, 'resumes'), { recursive: true });
@@ -18,16 +19,25 @@ CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, search_id INTEGER, t
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE, at INTEGER, kind TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE, platform TEXT, url TEXT, title TEXT,
   company TEXT, location TEXT, mode TEXT, score INTEGER, why TEXT, hr_email TEXT, found INTEGER, UNIQUE(platform, url));
-CREATE TABLE IF NOT EXISTS details(id INTEGER PRIMARY KEY, question TEXT, key TEXT UNIQUE, answer TEXT, updated INTEGER);
+CREATE TABLE IF NOT EXISTS details(id INTEGER PRIMARY KEY, owner TEXT NOT NULL, question TEXT, key TEXT, answer TEXT, updated INTEGER, UNIQUE(owner, key));
 CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY, session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE, kind TEXT, question TEXT, why TEXT, options TEXT,
   data TEXT, status TEXT DEFAULT 'open', answer TEXT, created INTEGER, answered INTEGER);
 `);
 db.exec(`CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, session_id INTEGER, platform TEXT, email TEXT, kind TEXT, who TEXT, text TEXT, when_text TEXT, url TEXT, unread INTEGER,
   hidden INTEGER DEFAULT 0, found INTEGER, UNIQUE(platform, email, kind, who, text))`);
 const add = (table, col, def) => { if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name=?').get(table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`); };
+if (!db.prepare("SELECT 1 FROM pragma_table_info('details') WHERE name='owner'").get()) {
+  // Answers saved before they were kept per person: they came from the resume in use then.
+  const r = db.prepare('SELECT r.text FROM resumes r LEFT JOIN searches s ON s.resume_id=r.id ORDER BY s.id IS NULL, s.id DESC, r.id DESC LIMIT 1').get();
+  db.exec(`BEGIN; ALTER TABLE details RENAME TO details_old;
+    CREATE TABLE details(id INTEGER PRIMARY KEY, owner TEXT NOT NULL, question TEXT, key TEXT, answer TEXT, updated INTEGER, UNIQUE(owner, key));`);
+  db.prepare('INSERT INTO details SELECT id,?,question,key,answer,updated FROM details_old').run(ownerOf(r?.text));
+  db.exec('DROP TABLE details_old; COMMIT');
+}
 add('sessions', 'kind', "TEXT DEFAULT 'search'"); add('searches', 'auto_apply', 'INTEGER DEFAULT 0');
 add('jobs', 'apply_status', "TEXT DEFAULT ''"); add('jobs', 'apply_note', "TEXT DEFAULT ''"); add('jobs', 'apply_session', 'INTEGER'); add('jobs', 'applied_at', 'INTEGER');
 if (!db.prepare("SELECT 1 FROM pragma_table_info('jobs') WHERE name='hidden'").get()) db.exec('ALTER TABLE jobs ADD COLUMN hidden INTEGER DEFAULT 0');
+export const saveDetail = (owner, question, key, answer) => db.prepare('INSERT INTO details(owner,question,key,answer,updated) VALUES(?,?,?,?,?) ON CONFLICT(owner,key) DO UPDATE SET answer=excluded.answer, updated=excluded.updated').run(owner, question, key, answer, Date.now());
 export const all = (q, ...a) => db.prepare(q).all(...a);
 export const get = (q, ...a) => db.prepare(q).get(...a);
 export const run = (q, ...a) => db.prepare(q).run(...a);

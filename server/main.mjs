@@ -6,8 +6,8 @@ import { randomBytes, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import QRCode from 'qrcode';
 import { extractText, getDocumentProxy } from 'unpdf';
-import { DATA, all, get, run } from './db.mjs';
-import { guard, noteTabs, nextRun, mcp, cleanJob, questionKey, asksSecret, emailIn } from './logic.mjs';
+import { DATA, all, get, run, saveDetail } from './db.mjs';
+import { guard, noteTabs, nextRun, mcp, cleanJob, questionKey, asksSecret, emailIn, ownerOf } from './logic.mjs';
 import * as W from './worker.mjs';
 
 const PORT = Number(process.env.JH_PORT || 4717), ADMIN = PORT + 1, LAN = process.argv.includes('--lan');
@@ -72,8 +72,8 @@ async function api(req, res) {
     questions: all("SELECT q.id,q.session_id,q.kind,q.question,q.why,q.options,s.title FROM questions q JOIN sessions s ON s.id=q.session_id WHERE q.status='open' ORDER BY q.id").map(q => ({ ...q, options: JSON.parse(q.options) })),
     items: all('SELECT * FROM items WHERE hidden=0 ORDER BY id DESC LIMIT 150'), applied: get("SELECT count(*) n FROM jobs WHERE apply_status='applied'").n,
     accounts: all("SELECT platform,email,browser_id FROM searches UNION SELECT json_extract(config,'$.platform'),json_extract(config,'$.email'),json_extract(config,'$.browser_id') FROM sessions WHERE kind='lookup'").filter(a => W.platforms[a.platform]?.lookup),
-    details: all('SELECT id,question,answer FROM details ORDER BY question'),
-    resumes: all('SELECT id,name,created,text FROM resumes ORDER BY id DESC').map(({ text, ...r }) => ({ ...r, email: emailIn(text) })), browsers: all('SELECT id,name,seen FROM browsers ORDER BY name') });
+    details: all('SELECT id,owner,question,answer FROM details ORDER BY question'),
+    resumes: all('SELECT id,name,created,text FROM resumes ORDER BY id DESC').map(({ text, ...r }) => ({ ...r, email: emailIn(text), owner: ownerOf(text) })), browsers: all('SELECT id,name,seen FROM browsers ORDER BY name') });
   if (m === 'POST' && p === '/api/browsers/refresh') {
     refreshing ??= W.refreshBrowsers().finally(() => { refreshing = null; });
     try { return send(res, 200, await refreshing); } catch (e) { fail(502, e.message); }
@@ -115,7 +115,8 @@ async function api(req, res) {
     if (asksSecret(o.question)) fail(400, 'Do not save passwords, codes or ID and bank numbers here'); return o;
   };
   if (m === 'POST' && p === '/api/details') {
-    const o = detail(await json(req)); run('INSERT INTO details(question,key,answer,updated) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET answer=excluded.answer, updated=excluded.updated', o.question, questionKey(o.question), o.answer, Date.now()); return send(res, 200, {});
+    const b = await json(req), o = detail(b); if (!b.owner || !all('SELECT text FROM resumes').some(r => ownerOf(r.text) === b.owner)) fail(400, 'Choose whose detail this is. Add a resume first if the list is empty.');
+    saveDetail(b.owner, o.question, questionKey(o.question), o.answer); return send(res, 200, {});
   }
   const br = /^\/api\/browsers\/([\w-]+)$/.exec(p);
   if (br && m === 'PUT') { const n = label((await json(req)).name); if (!run('UPDATE browsers SET name=? WHERE id=?', n, br[1]).changes) fail(404, 'Browser not found'); return send(res, 200, {}); }
@@ -154,9 +155,9 @@ async function api(req, res) {
   }
   if (kind === 'items' && m === 'DELETE' && !act) { run('UPDATE items SET hidden=1 WHERE id=?', id); return send(res, 200, {}); }
   if (kind === 'details' && !act) {
-    if (!get('SELECT 1 FROM details WHERE id=?', id)) fail(404, 'Detail not found');
+    const old = get('SELECT owner FROM details WHERE id=?', id); if (!old) fail(404, 'Detail not found');
     if (m === 'DELETE') { run('DELETE FROM details WHERE id=?', id); return send(res, 200, {}); }
-    if (m === 'PUT') { const o = detail(await json(req)); if (get('SELECT 1 FROM details WHERE key=? AND id<>?', questionKey(o.question), id)) fail(409, 'You already saved this detail');
+    if (m === 'PUT') { const o = detail(await json(req)); if (get('SELECT 1 FROM details WHERE owner=? AND key=? AND id<>?', old.owner, questionKey(o.question), id)) fail(409, 'You already saved this detail');
       run('UPDATE details SET question=?,key=?,answer=?,updated=? WHERE id=?', o.question, questionKey(o.question), o.answer, Date.now(), id); return send(res, 200, {}); }
   }
   if (kind === 'jobs' && !act) {

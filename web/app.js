@@ -31,6 +31,10 @@ const sessionButtons = s => h('div', { className: 'row' }, active(s) ? act('Stop
   active(s) ? null : del('s' + s.id, 'Delete', async () => { await api('/sessions/' + s.id, 'DELETE'); if (location.hash.startsWith('#session/')) location.hash = 'sessions'; }));
 const sched = s => s.sched_kind === 'every' ? `Every ${s.sched_value} hours, next ${when(s.next_run)}` : s.sched_kind === 'daily' ? `Daily at ${s.sched_value}, next ${when(s.next_run)}` : 'No schedule';
 
+// Whose saved answers these are: the email in the resume, or the resume's name when it has no email.
+const ownerName = o => o.startsWith('resume:') ? state.resumes.find(r => r.owner === o)?.name || 'A resume without an email' : o;
+const owners = () => [...new Set(state.resumes.map(r => r.owner).filter(Boolean))];
+const detailGroups = () => [...new Set([...owners(), ...state.details.map(d => d.owner || '')])].map(o => [o, state.details.filter(d => (d.owner || '') === o)]).filter(([, l]) => l.length);
 const drafts = {}; // half-typed answers survive the live refresh
 const questionCard = q => {
   const reply = (a, keep) => api(`/questions/${q.id}/answer`, 'POST', { answer: a, remember: keep }), keep = h('input', { type: 'checkbox', checked: drafts['k' + q.id] ?? true, onchange: e => { drafts['k' + q.id] = e.target.checked; } });
@@ -55,21 +59,22 @@ const views = {
       h('p', { className: 'dim' }, 'Read only. Claude does not reply, accept or delete. Opening these pages may clear the site’s own unread badges.')];
   },
   searches: () => [h('div', { className: 'row' }, h('a', { className: 'btn go', href: '#edit/new' }, 'New search')), state.searches.length ? state.searches.map(s => h('div', { className: 'card' }, h('h3', {}, s.domain),
-    h('p', {}, [state.platforms.find(p => p.id === s.platform)?.name, s.modes.join(', '), s.location].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `${s.email} · ${s.browser_name} · ${s.resume_name}`), h('p', { className: 'dim' }, sched(s) + (s.auto_apply ? ` · applies automatically from ${s.auto_apply}%` : '')),
+    h('p', {}, [state.platforms.find(p => p.id === s.platform)?.name, s.modes.join(', '), s.location].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `${s.email} · ${s.browser_name} · ${s.resume_name}`), h('p', { className: 'dim' }, sched(s) + (s.auto_apply ? (s.auto_apply > 1 ? ` · applies automatically from ${s.auto_apply}%` : ' · applies automatically') : '')),
     h('div', { className: 'row' }, act('Start', async () => { await api(`/searches/${s.id}/start`, 'POST'); location.hash = 'sessions'; }, 'go'), h('a', { className: 'btn', href: '#edit/' + s.id }, 'Edit')))) : h('p', { className: 'dim' }, 'No saved searches yet.')],
   setup: () => [h('h2', {}, 'Resumes'), state.resumes.map(r => h('div', { className: 'card top' }, h('span', {}, r.name), edit('resume', r.id))),
     h('label', { htmlFor: 'pdf' }, 'Add a resume PDF'), h('input', { id: 'pdf', type: 'file', accept: 'application/pdf', onchange: async e => { const f = e.target.files[0]; if (!f) return; try { say(''); await api('/resumes', 'POST', f, { 'x-name': encodeURIComponent(f.name) }); last = ''; await refresh(); } catch (x) { say(x.message); } } }),
-    h('h2', {}, 'My details'), h('p', { className: 'dim' }, 'Used when your resume does not have the answer, such as notice period or expected salary.'), state.details.map(d => h('div', { className: 'card top' }, h('div', {}, d.question, h('p', { className: 'dim' }, d.answer)), edit('detail', d.id))),
+    h('h2', {}, 'My details'), h('p', { className: 'dim' }, 'Used when your resume does not have the answer, such as notice period or expected salary. They are kept separately for each email found in your resumes.'),
+    detailGroups().map(([o, list]) => [h('h3', { className: 'group' }, ownerName(o)), owners().includes(o) ? null : h('p', { className: 'dim' }, 'Not in use: no resume has this email now.'), list.map(d => h('div', { className: 'card top' }, h('div', {}, d.question, h('p', { className: 'dim' }, d.answer)), edit('detail', d.id)))]),
     h('div', { className: 'row' }, h('a', { className: 'btn', href: '#change/detail/new' }, 'Add a detail')),
     h('h2', {}, 'Browsers on the PC'), h('p', { className: 'dim' }, 'Each session uses one of these. A session stops if its browser is not on this PC.'), state.browsers.map(b => h('div', { className: 'card top' }, h('div', {}, b.name, h('p', { className: 'dim' }, 'Last found ' + when(b.seen))), edit('browser', b.id))),
     h('div', { className: 'row' }, act('Find browsers', () => api('/browsers/refresh', 'POST')), h('span', { className: 'dim' }, 'Takes about 20 seconds'))],
   edit(id) {
-    const s = state.searches.find(x => x.id === +id) || { modes: [], max_jobs: 20, sched_kind: 'none', platform: 'naukri' };
+    const s = state.searches.find(x => x.id === +id) || { modes: [], max_jobs: 20, sched_kind: 'none', platform: 'naukri', auto_apply: 1 };
     const field = (name, label, el) => [h('label', { htmlFor: name }, label), Object.assign(el, { id: name, name })];
     const opt = (list, v) => list.map(([a, b, off]) => h('option', { value: a, selected: String(a) === String(v ?? ''), disabled: !!off }, b));
     const hours = h('div', {}, field('hours', 'Repeat every (hours)', h('input', { type: 'number', min: 1, max: 168, value: s.sched_kind === 'every' ? s.sched_value : 4 }))), time = h('div', {}, field('time', 'Time', h('input', { type: 'time', value: s.sched_kind === 'daily' ? s.sched_value : '21:00' })));
     const kind = h('select', {}, opt([['none', 'Only when I start it'], ['every', 'Every few hours'], ['daily', 'Every day at a time']], s.sched_kind)), show = () => { hours.hidden = kind.value !== 'every'; time.hidden = kind.value !== 'daily'; };
-    const min = h('div', {}, field('min', 'Apply from this match (%)', h('input', { type: 'number', min: 1, max: 100, value: s.auto_apply || 75 }))), auto = h('select', {}, opt([['0', 'Show me the jobs first'], ['1', 'Apply automatically']], s.auto_apply ? '1' : '0'));
+    const min = h('div', {}, field('min', 'Skip jobs below this match (%)', h('input', { type: 'number', min: 1, max: 100, value: s.auto_apply || 1 })), h('p', { className: 'dim' }, '1 applies to every job it finds. Set 70 to apply only to good matches.')), auto = h('select', {}, opt([['1', 'Apply automatically'], ['0', 'Show me the jobs first']], s.auto_apply ? '1' : '0'));
     auto.onchange = () => { min.hidden = auto.value !== '1'; }; auto.onchange();
     kind.onchange = show; show();
     const save = async start => {
@@ -94,13 +99,13 @@ const applyNames = { queued: 'Waiting to apply', applying: 'Applying now', appli
 const canPick = j => ['', 'failed', 'check'].includes(j.apply_status);
 const jobCard = (j, pick) => h('div', { className: 'card' }, h('div', { className: 'top' }, pick && canPick(j) ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: picked.has(j.id), onchange: e => { e.target.checked ? picked.add(j.id) : picked.delete(j.id); redraw(); } }), h('h3', {}, j.title)) : h('h3', {}, j.title), h('span', { className: 'status' }, j.score + '% match')),
   j.apply_status ? h('p', { className: 'status ' + ({ applied: 'running', applying: 'running', failed: 'failed' }[j.apply_status] || 'needs_you') }, applyNames[j.apply_status] + (j.applied_at ? ' · ' + when(j.applied_at) : '')) : null, j.apply_note ? h('p', { className: 'dim' }, j.apply_note) : null,
-  h('p', {}, [j.company, j.location, j.mode].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, j.why), j.hr_email ? h('p', {}, 'HR: ' + j.hr_email) : null, h('div', { className: 'row' }, h('a', { className: 'btn' + (j.apply_status === 'external' ? ' go' : ''), href: j.url, target: '_blank', rel: 'noreferrer' }, 'Open job'), edit('job', j.id)));
+  h('p', {}, [j.company, j.location, j.mode].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, j.why), j.hr_email ? h('p', {}, 'HR: ' + j.hr_email) : null, h('div', { className: 'row' }, h('a', { className: 'btn' + (j.apply_status === 'external' ? ' go' : ''), href: j.url, target: '_blank', rel: 'noreferrer' }, 'Open job'), pick && canPick(j) ? act('Apply', async () => { const r = await api(`/sessions/${pick}/apply`, 'POST', { jobs: [j.id] }); picked.delete(j.id); location.hash = 'session/' + r.id; }) : null, edit('job', j.id)));
 const sessionView = s => {
   const open = s.can_apply && !active(s) ? s.jobs.filter(canPick) : [], chosen = open.filter(j => picked.has(j.id));
   const activity = [h('h2', {}, 'Activity'), h('ul', {}, s.events.map(e => h('li', {}, h('span', { className: 'dim' }, when(e.at) + ' '), e.text)))];
   const bar = open.length ? h('div', { className: 'row bar' }, act(`Apply to ${chosen.length} selected`, async () => { if (!chosen.length) throw new Error('Tick at least one job first'); const r = await api(`/sessions/${s.id}/apply`, 'POST', { jobs: chosen.map(j => j.id) }); picked.clear(); location.hash = 'session/' + r.id; }, 'go'),
     h('button', { type: 'button', onclick: () => { const all = chosen.length === open.length; open.forEach(j => all ? picked.delete(j.id) : picked.add(j.id)); redraw(); } }, chosen.length === open.length ? 'Clear all' : `Select all (${open.length})`)) : null;
-  const found = s.kind === 'lookup' ? [h('h2', {}, `Found (${s.items.length})`), s.items.map(i => itemCard(i, state.platforms.find(p => p.id === i.platform)?.name))] : [h('h2', {}, s.kind === 'apply' ? `Jobs (${s.jobs.length})` : `Jobs found (${s.jobs.length})`), bar, s.jobs.map(j => jobCard(j, open.length > 0))];
+  const found = s.kind === 'lookup' ? [h('h2', {}, `Found (${s.items.length})`), s.items.map(i => itemCard(i, state.platforms.find(p => p.id === i.platform)?.name))] : [h('h2', {}, s.kind === 'apply' ? `Jobs (${s.jobs.length})` : `Jobs found (${s.jobs.length})`), bar, s.jobs.map(j => jobCard(j, open.length ? s.id : 0))];
   return [h('h2', {}, s.title), h('p', { className: 'status ' + s.status }, names[s.status]), h('p', {}, s.step), ...questions(state.questions.filter(q => q.session_id === s.id)), sessionButtons(s), ...(active(s) ? [...activity, ...found] : [...found, ...activity])];
 };
 
@@ -108,7 +113,7 @@ const sessionView = s => {
 async function changeView(kind, id) {
   const input = (name, label, value, props = {}) => [h('label', { htmlFor: name }, label), h('input', { id: name, name, ...props, ...(props.type === 'file' ? {} : { value: value ?? '' }) })];
   const page = (title, fields, save, remove, back, note) => {
-    const form = h('form', { onsubmit: e => { e.preventDefault(); } }, fields.flat(), h('div', { className: 'row' }, act('Save', async () => { await save(Object.fromEntries(new FormData(form))); location.hash = back; }, 'go'),
+    const form = h('form', { onsubmit: e => { e.preventDefault(); } }, fields.flat(2), h('div', { className: 'row' }, act('Save', async () => { await save(Object.fromEntries(new FormData(form))); location.hash = back; }, 'go'),
       h('a', { className: 'btn', href: '#' + back }, 'Cancel'), remove ? act(remove[0], async () => { await api(remove[1], 'DELETE'); location.hash = remove[2] || back; }, 'bad') : null));
     form.querySelector('button.go').type = 'submit'; // lets the keyboard's Enter key save
     return [h('h2', {}, title), form, note ? h('p', { className: 'dim' }, note) : null];
@@ -123,7 +128,8 @@ async function changeView(kind, id) {
   }
   if (kind === 'detail') {
     const d = id === 'new' ? {} : state.details.find(x => x.id === +id); if (!d) return missing;
-    return page(d.id ? 'Edit detail' : 'Add a detail', [input('question', 'Detail', d.question, { placeholder: 'What is your notice period?' }), input('answer', 'Your answer', d.answer, { placeholder: '30 days' })],
+    const who = d.id ? h('p', { className: 'dim' }, 'For ' + ownerName(d.owner)) : [h('label', { htmlFor: 'owner' }, 'For'), h('select', { id: 'owner', name: 'owner' }, owners().map(o => h('option', { value: o }, ownerName(o))))];
+    return page(d.id ? 'Edit detail' : 'Add a detail', [who, input('question', 'Detail', d.question, { placeholder: 'What is your notice period?' }), input('answer', 'Your answer', d.answer, { placeholder: '30 days' })],
       o => api(d.id ? '/details/' + d.id : '/details', d.id ? 'PUT' : 'POST', o), d.id ? ['Delete', '/details/' + d.id] : null, 'setup', 'Never save passwords, codes or ID and bank numbers here.');
   }
   if (kind === 'browser') {

@@ -6,8 +6,8 @@ await new Promise(r => srv.stdout.once('data', r));
 const token = (await fetch(base + '/api/pair', { method: 'POST', body: JSON.stringify({ code: /#pair=(\w+)/.exec(await fetch(adm).then(r => r.text()))[1] }) }).then(r => r.json())).token;
 const api = async (p, method = 'GET', b) => { const r = await fetch(base + '/api' + p, { method, headers: { authorization: 'Bearer ' + token }, body: b && JSON.stringify(b) }); return { s: r.status, j: await r.json() }; };
 const ok = (n, v) => { console.log(v ? 'ok  ' : 'FAIL', n); if (!v) process.exitCode = 1; }, db = new DatabaseSync(path.join(DIR, 'jobhunter.db'));
-db.prepare('INSERT INTO browsers VALUES(?,?,1)').run(B, 'Browser 2'); db.exec("INSERT INTO details(question,key,answer,updated) VALUES('What is your notice period?','what is your notice period','30 days',1)");
-const cfg = JSON.stringify({ domain: 'Android', platform: 'test', email: 'tester@example.com', browser_id: B, modes: [], location: '', max_jobs: 5, resume: 'Android developer, 3 years Kotlin. Lives in Pune.' });
+db.prepare('INSERT INTO browsers VALUES(?,?,1)').run(B, 'Browser 2'); db.exec("INSERT INTO details(owner,question,key,answer,updated) VALUES('me@mail.com','What is your notice period?','what is your notice period','30 days',1)");
+const cfg = JSON.stringify({ domain: 'Android', platform: 'test', email: 'tester@example.com', browser_id: B, modes: [], location: '', max_jobs: 5, resume: 'Android developer, 3 years Kotlin. Lives in Pune. me@mail.com' });
 db.prepare("INSERT INTO sessions(id,kind,title,config,status,step,created) VALUES(1,'search','Android · Test',?,'done','Found 3',1)").run(cfg);
 const add = db.prepare("INSERT INTO jobs(id,session_id,platform,url,title,company,score) VALUES(?,1,'test',?,?,?,?)"); add.run(1, adm + '/mock/job/1', 'Android Developer', 'Acme Apps', 90); add.run(2, adm + '/mock/job/2', 'Senior Accountant', 'Ledger Co', 10); add.run(3, adm + '/mock/job/3', 'Kotlin Engineer', 'RideCo', 80);
 try {

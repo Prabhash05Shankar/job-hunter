@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { guard, noteTabs, nextRun, mcp, asksSecret, emailIn, cleanJob, onPlatform, PLATFORMS, C } from '../server/logic.mjs';
+import { guard, noteTabs, nextRun, mcp, asksSecret, emailIn, ownerOf, cleanJob, onPlatform, PLATFORMS, C } from '../server/logic.mjs';
 const st = () => ({ browserId: 'A', checkUrl: 'http://127.0.0.1:1/check/x', platform: PLATFORMS.naukri, selected: false, verified: false });
 test('guard enforces browser, PC check, platform, then allows', () => {
   const s = st(), nav = url => guard(s, C + 'navigate', { url });
@@ -27,6 +27,10 @@ test('job cleaning', () => {
   const N = PLATFORMS.naukri, j = cleanJob({ url: 'https://www.naukri.com/j?src=x&id=1', title: 'Dev', score: 140, hr_email: 'a@b.com?bcc=x@y.com' }, N);
   assert.equal(j.url, 'https://www.naukri.com/j?id=1'); assert.equal(j.score, 100); assert.equal(j.hr_email, '');
   assert.equal(cleanJob({ url: '/j?id=2', title: 'x' }, N).url, 'https://www.naukri.com/j?id=2'); assert.equal(cleanJob({ url: 'https://evil.com', title: 'x' }, N), null);
+});
+test('saved answers follow the email in the resume', () => {
+  assert.equal(ownerOf('Old CV me@mail.com'), ownerOf('New CV, more text, Me@Mail.com')); assert.notEqual(ownerOf('me@mail.com'), ownerOf('other@mail.com'));
+  assert.equal(ownerOf('no email'), ownerOf('no email')); assert.notEqual(ownerOf('no email'), ownerOf('no email, changed')); assert.equal(ownerOf(''), '');
 });
 test('secrets are never asked, emails are read from resumes', () => {
   for (const q of ['What is your Naukri password?', 'Enter the OTP', 'Aadhaar number?', 'Your PAN?']) assert.ok(asksSecret(q)); for (const q of ['What is your notice period?', 'Which company are you with?', 'Expected salary?']) assert.ok(!asksSecret(q));

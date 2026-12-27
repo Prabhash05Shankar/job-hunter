@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Pure rules, kept apart so they can be tested without a browser.
 export const PLATFORMS = {
   naukri: { name: 'Naukri', hosts: ['naukri.com'], profile: 'https://www.naukri.com/mnjuser/profile', ready: true, apply: true, lookup: true,
@@ -103,6 +104,8 @@ export const questionKey = q => String(q).toLowerCase().replace(/[^\p{L}\p{N}]+/
 // Secrets are never asked for or stored; the user enters those on the site itself.
 export const asksSecret = q => /pass\s?(word|code)|\botp\b|one[- ]time|verification code|\bcvv\b|\bpin\b|card number|account number|aadha?ar|\bpan\b|passport n/i.test(q);
 export const emailIn = t => /[^\s@<>(),;:|]+@[^\s@<>(),;:|]+\.[a-z]{2,}/i.exec(t || '')?.[0].toLowerCase() || '';
+// Saved answers belong to the person in the resume: its email, or the exact resume when it has none.
+export const ownerOf = text => !text ? '' : emailIn(text) || 'resume:' + createHash('sha256').update(text).digest('hex').slice(0, 16);
 export async function mcp(msg, call) {
   if (msg.id === undefined) return null;
   const reply = result => ({ jsonrpc: '2.0', id: msg.id, result });

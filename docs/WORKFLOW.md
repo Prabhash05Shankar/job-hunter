@@ -57,6 +57,7 @@ Stop ends only that session's worker. Results are kept. An application interrupt
 Order: resume, then saved details ("My details"), then a question on the phone. Nothing is guessed.
 
 - The session waits 5 minutes, then pauses and frees its slot. Answering later restarts it with the answer.
+- Saved answers belong to the email in the resume. A new resume with the same email reuses them; one with a different email does not, and is asked again. A resume without an email has its own answers.
 - Answers can be remembered for next time. Confirmations are never remembered.
 - A different signed-in account is a yes/no question, for that session only.
 - Passwords, codes and ID or bank numbers are never asked for or saved.
@@ -67,7 +68,7 @@ A saved search can repeat every N hours or daily at a set time. A run is skipped
 
 ## Applying
 
-- The user ticks jobs, or sets a saved search to apply automatically from a chosen match score (off by default).
+- The user ticks jobs, or sets a saved search to apply automatically from a chosen match score (on for new searches since 2026-12-27, at the user's request).
 - The server hands Claude one approved job at a time and lets it open only that job. Clicking and typing work only in a tab that is on the platform.
 - Results: applied (with the site's confirmation text), company site only, closed, not applied, check on the site. An interrupted job is never retried by itself.
 - Applied jobs are remembered even if their session is deleted. One applying session per account at a time.

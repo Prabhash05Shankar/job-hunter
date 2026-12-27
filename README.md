@@ -1,13 +1,13 @@
 # Job Hunter
 
-Job Hunter looks for jobs for you and applies to the ones you choose. You control it from your phone, and your PC does the work.
+Job Hunter looks for jobs for you and applies to them. You control it from your phone, and your PC does the work.
 
 **How it works, in short:**
 
 1. On your phone, you say what job you want, such as "Android Developer".
 2. Your PC opens Chrome, and Claude (an AI assistant) searches the job site using your account.
 3. The jobs appear on your phone, each with a score showing how well it fits your resume.
-4. You tick the ones you like, and Claude applies to them.
+4. Claude applies to them. If you prefer, you can choose which ones first.
 5. If Claude needs to know something, such as your notice period, it asks you on your phone.
 
 ## What it can do today
@@ -107,6 +107,7 @@ Open the **Setup** tab on your phone.
 
 - **Add a resume PDF:** choose your resume.
 - **My details:** add things your resume may not say, such as notice period, current salary, expected salary and total experience. This means fewer questions later.
+  Answers are kept separately for each email found in your resumes. If you add a resume with a different email, Claude asks again and does not use the old answers.
 - **Find browsers:** tap it and wait about 20 seconds. Your Chrome appears in the list. Tap **Edit** to give it a name you will recognise.
 
 ### 2. Search for jobs
@@ -119,9 +120,11 @@ Open **Sessions** to watch. Tap a card to see what Claude is doing right now.
 
 ### 3. Apply
 
+New searches apply by themselves. A second card named "Apply to ... jobs" appears when the search ends. To choose the jobs yourself instead:
+
 1. When the search says **Done**, tap its card.
 2. Tick the jobs you want, or tap **Select all**.
-3. Tap **Apply**. Try just one job the first time, then check on Naukri that it worked.
+3. Tap **Apply to ... selected**, or **Apply** on a single job. Try just one job the first time, then check on Naukri that it worked.
 
 | What it says | What it means |
 |---|---|
@@ -140,7 +143,7 @@ If you see **Claude needs an answer**, tap a choice or type your reply. Keep **R
 Edit a saved search to change these:
 
 - **Schedule:** every few hours, or every day at a time you pick, such as 9 PM.
-- **After searching:** choose **Apply automatically** to apply without asking you first. You set the lowest match score. This is off unless you turn it on.
+- **After searching:** new searches **apply automatically** to every job where it is possible. To apply only to good matches, raise **Skip jobs below this match**, for example to 70. To choose the jobs yourself, pick **Show me the jobs first**.
 
 ### 6. Check your messages
 
