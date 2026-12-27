@@ -1,0 +1,167 @@
+const $ = s => document.querySelector(s), main = $('#main');
+let token = localStorage.token, state = null, last = '', busy = false;
+// Builds elements with text only, so page text from job sites can never become HTML.
+const h = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) if (v !== undefined && v !== false) k.startsWith('on') ? e.addEventListener(k.slice(2), v) : k in e && k !== 'list' ? (e[k] = v) : e.setAttribute(k, v === true ? '' : v);
+  e.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false)); return e;
+};
+const say = t => { $('#notice').textContent = t || ''; $('#notice').hidden = !t; };
+async function api(path, method = 'GET', data, headers = {}) {
+  let r; try { r = await fetch('/api' + path, { method, headers: { authorization: 'Bearer ' + token, ...headers }, body: data instanceof Blob ? data : data && JSON.stringify(data) }); }
+  catch { throw new Error('The PC cannot be reached. Check that it is on and connected.'); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== '/pair') { localStorage.removeItem('token'); token = null; last = ''; view(); }
+  if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j;
+}
+const act = (label, fn, cls = '') => h('button', { className: cls, type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; try { say(''); await fn(); document.activeElement?.blur(); last = ''; await refresh(); } catch (x) { say(x.message); } finally { b.disabled = false; } } }, label);
+// Deleting needs a second tap within 4 seconds.
+const armed = {};
+const del = (key, label, fn) => { const on = armed[key] > Date.now(); const b = act(on ? 'Tap again to delete' : label, async () => { if (armed[key] > Date.now()) { delete armed[key]; return fn(); } armed[key] = Date.now() + 4000; setTimeout(() => { last = ''; view().catch(() => {}); }, 4100); }, 'bad'); return b; };
+const edit = (kind, id) => h('a', { className: 'btn', href: `#change/${kind}/${id}` }, 'Edit');
+const names = { queued: 'Queued', running: 'Running', needs_you: 'Needs you', done: 'Done', stopped: 'Stopped', failed: 'Failed' };
+const when = t => t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+const active = s => s.status === 'running' || s.status === 'queued';
+const counts = s => s.kind === 'lookup' ? `${s.jobs} new` : s.kind === 'apply' ? `${s.jobs} applied` : `${s.jobs} job${s.jobs === 1 ? '' : 's'}`;
+const sessionCard = s => h('div', { className: 'card tap', onclick: e => { if (!e.target.closest('button,a,input,label')) location.hash = 'session/' + s.id; } }, h('div', { className: 'top' }, h('h3', {}, h('a', { href: '#session/' + s.id }, s.title)), h('span', { className: 'status ' + s.status }, names[s.status])),
+  h('p', {}, s.step), h('p', { className: 'dim' }, `${when(s.created)} · ${counts(s)}${{ schedule: ' · scheduled', auto: ' · automatic' }[s.trigger] || ''}`), sessionButtons(s));
+const sessionButtons = s => h('div', { className: 'row' }, active(s) ? act('Stop', () => api(`/sessions/${s.id}/stop`, 'POST'), 'bad') : null, s.status === 'needs_you' ? act('Continue', () => api(`/sessions/${s.id}/continue`, 'POST'), 'go') : null,
+  s.kind === 'search' && state.searches.some(x => x.id === s.search_id) ? act(active(s) ? 'Start another' : 'Run again', async () => { await api(`/searches/${s.search_id}/start`, 'POST'); location.hash = 'sessions'; }) : null, edit('session', s.id),
+  active(s) ? null : del('s' + s.id, 'Delete', async () => { await api('/sessions/' + s.id, 'DELETE'); if (location.hash.startsWith('#session/')) location.hash = 'sessions'; }));
+const sched = s => s.sched_kind === 'every' ? `Every ${s.sched_value} hours, next ${when(s.next_run)}` : s.sched_kind === 'daily' ? `Daily at ${s.sched_value}, next ${when(s.next_run)}` : 'No schedule';
+
+const drafts = {}; // half-typed answers survive the live refresh
+const questionCard = q => {
+  const reply = (a, keep) => api(`/questions/${q.id}/answer`, 'POST', { answer: a, remember: keep }), keep = h('input', { type: 'checkbox', checked: drafts['k' + q.id] ?? true, onchange: e => { drafts['k' + q.id] = e.target.checked; } });
+  const box = h('input', { id: 'q' + q.id, value: drafts[q.id] || '', placeholder: 'Your answer', oninput: e => { drafts[q.id] = e.target.value; } });
+  const form = h('form', { onsubmit: e => e.preventDefault() }, box, h('div', { className: 'row' }, act('Send', () => reply(box.value, keep.checked), 'go'))); form.querySelector('button').type = 'submit';
+  return h('div', { className: 'card ask' }, h('p', { className: 'dim' }, q.title), h('label', { htmlFor: 'q' + q.id }, q.question), h('p', { className: 'dim' }, q.why), q.options.length ? h('div', { className: 'row' }, q.options.map(o => act(o, () => reply(o, q.kind === 'detail' && keep.checked)))) : null,
+    q.kind === 'detail' ? [form, h('div', { className: 'checks' }, h('label', {}, keep, 'Remember for next time'))] : null);
+};
+const questions = list => list.length ? [h('h2', {}, 'Claude needs an answer'), list.map(questionCard)] : [];
+const views = {
+  sessions() {
+    const on = state.sessions.filter(s => active(s) || s.status === 'needs_you'), off = state.sessions.filter(s => !on.includes(s));
+    return [...questions(state.questions), h('h2', {}, 'Now'), on.length ? on.map(sessionCard) : h('p', { className: 'dim' }, 'Nothing is running. Start a saved search.'), state.applied ? h('p', {}, h('a', { href: '#applied' }, `Applied jobs (${state.applied})`)) : null, off.length ? [h('h2', {}, 'Earlier'), off.map(sessionCard)] : null];
+  },
+  lookup() {
+    const kinds = [['connection', 'Connection requests'], ['message', 'Messages'], ['invite', 'Job invites'], ['notification', 'Notifications']], nm = p => state.platforms.find(x => x.id === p)?.name || p;
+    const can = state.platforms.filter(p => p.lookup), check = o => api('/lookup', 'POST', o), pick = (id, list, v) => h('select', { id, value: v, onchange: e => { drafts[id] = e.target.value; } }, list.map(([a, b]) => h('option', { value: a, selected: a === v }, b)));
+    const plat = pick('lp', can.map(p => [p.id, p.name]), drafts.lp ?? 'linkedin'), br = pick('lb', state.browsers.map(b => [b.id, b.name]), drafts.lb ?? state.accounts[0]?.browser_id), mail = h('input', { id: 'le', type: 'email', value: drafts.le ?? state.accounts[0]?.email ?? '', oninput: e => { drafts.le = e.target.value; } });
+    return [state.sessions.filter(s => s.kind === 'lookup' && (active(s) || s.status === 'needs_you')).map(sessionCard), h('div', { className: 'row' }, state.accounts.map(a => act(`Check ${nm(a.platform)} (${a.email})`, () => check(a), 'go'))),
+      kinds.map(([k, t]) => { const list = state.items.filter(i => i.kind === k); return list.length ? [h('h2', {}, `${t} (${list.length})`), list.map(i => itemCard(i, nm(i.platform)))] : null; }), state.items.length ? null : h('p', { className: 'dim' }, 'Nothing here yet. Check an account to collect its notifications, connection requests and messages.'),
+      h('h2', {}, 'Check another account'), h('label', { htmlFor: 'lp' }, 'Platform'), plat, h('label', { htmlFor: 'le' }, 'Account email'), mail, h('label', { htmlFor: 'lb' }, 'Browser'), br, h('div', { className: 'row' }, act('Check', () => check({ platform: plat.value, email: mail.value, browser_id: br.value }))),
+      h('p', { className: 'dim' }, 'Read only. Claude does not reply, accept or delete. Opening these pages may clear the site’s own unread badges.')];
+  },
+  searches: () => [h('div', { className: 'row' }, h('a', { className: 'btn go', href: '#edit/new' }, 'New search')), state.searches.length ? state.searches.map(s => h('div', { className: 'card' }, h('h3', {}, s.domain),
+    h('p', {}, [state.platforms.find(p => p.id === s.platform)?.name, s.modes.join(', '), s.location].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `${s.email} · ${s.browser_name} · ${s.resume_name}`), h('p', { className: 'dim' }, sched(s) + (s.auto_apply ? ` · applies automatically from ${s.auto_apply}%` : '')),
+    h('div', { className: 'row' }, act('Start', async () => { await api(`/searches/${s.id}/start`, 'POST'); location.hash = 'sessions'; }, 'go'), h('a', { className: 'btn', href: '#edit/' + s.id }, 'Edit')))) : h('p', { className: 'dim' }, 'No saved searches yet.')],
+  setup: () => [h('h2', {}, 'Resumes'), state.resumes.map(r => h('div', { className: 'card top' }, h('span', {}, r.name), edit('resume', r.id))),
+    h('label', { htmlFor: 'pdf' }, 'Add a resume PDF'), h('input', { id: 'pdf', type: 'file', accept: 'application/pdf', onchange: async e => { const f = e.target.files[0]; if (!f) return; try { say(''); await api('/resumes', 'POST', f, { 'x-name': encodeURIComponent(f.name) }); last = ''; await refresh(); } catch (x) { say(x.message); } } }),
+    h('h2', {}, 'My details'), h('p', { className: 'dim' }, 'Used when your resume does not have the answer, such as notice period or expected salary.'), state.details.map(d => h('div', { className: 'card top' }, h('div', {}, d.question, h('p', { className: 'dim' }, d.answer)), edit('detail', d.id))),
+    h('div', { className: 'row' }, h('a', { className: 'btn', href: '#change/detail/new' }, 'Add a detail')),
+    h('h2', {}, 'Browsers on the PC'), h('p', { className: 'dim' }, 'Each session uses one of these. A session stops if its browser is not on this PC.'), state.browsers.map(b => h('div', { className: 'card top' }, h('div', {}, b.name, h('p', { className: 'dim' }, 'Last found ' + when(b.seen))), edit('browser', b.id))),
+    h('div', { className: 'row' }, act('Find browsers', () => api('/browsers/refresh', 'POST')), h('span', { className: 'dim' }, 'Takes about 20 seconds'))],
+  edit(id) {
+    const s = state.searches.find(x => x.id === +id) || { modes: [], max_jobs: 20, sched_kind: 'none', platform: 'naukri' };
+    const field = (name, label, el) => [h('label', { htmlFor: name }, label), Object.assign(el, { id: name, name })];
+    const opt = (list, v) => list.map(([a, b, off]) => h('option', { value: a, selected: String(a) === String(v ?? ''), disabled: !!off }, b));
+    const hours = h('div', {}, field('hours', 'Repeat every (hours)', h('input', { type: 'number', min: 1, max: 168, value: s.sched_kind === 'every' ? s.sched_value : 4 }))), time = h('div', {}, field('time', 'Time', h('input', { type: 'time', value: s.sched_kind === 'daily' ? s.sched_value : '21:00' })));
+    const kind = h('select', {}, opt([['none', 'Only when I start it'], ['every', 'Every few hours'], ['daily', 'Every day at a time']], s.sched_kind)), show = () => { hours.hidden = kind.value !== 'every'; time.hidden = kind.value !== 'daily'; };
+    const min = h('div', {}, field('min', 'Apply from this match (%)', h('input', { type: 'number', min: 1, max: 100, value: s.auto_apply || 75 }))), auto = h('select', {}, opt([['0', 'Show me the jobs first'], ['1', 'Apply automatically']], s.auto_apply ? '1' : '0'));
+    auto.onchange = () => { min.hidden = auto.value !== '1'; }; auto.onchange();
+    kind.onchange = show; show();
+    const save = async start => {
+      const f = new FormData(form), o = Object.fromEntries(f); o.modes = f.getAll('modes'); o.sched_value = o.sched_kind === 'every' ? o.hours : o.sched_kind === 'daily' ? o.time : ''; o.auto_apply = o.auto === '1' ? o.min : 0;
+      const r = await api(s.id ? '/searches/' + s.id : '/searches', s.id ? 'PUT' : 'POST', o); if (start) await api(`/searches/${r.id}/start`, 'POST'); location.hash = start ? 'sessions' : 'searches';
+    };
+    const email = h('input', { type: 'email', value: s.email || state.resumes[0]?.email || '', autocomplete: 'email' }), resume = h('select', {}, opt(state.resumes.map(r => [r.id, r.name]), s.resume_id));
+    let typed = !!s.email; email.oninput = () => { typed = true; }; resume.onchange = () => { if (!typed) email.value = state.resumes.find(r => r.id === +resume.value)?.email || ''; };
+    const form = h('form', { onsubmit: e => e.preventDefault() }, field('domain', 'Domain', h('input', { value: s.domain || '', placeholder: 'Android Developer', required: true })),
+      field('platform', 'Platform', h('select', {}, opt(state.platforms.map(p => [p.id, p.name + (p.ready ? '' : ' (not ready yet)'), !p.ready]), s.platform))), field('email', 'Account email on that platform', email), s.email ? null : h('p', { className: 'dim' }, 'Filled in from your resume if it has one. Change it if this platform uses another.'),
+      field('browser_id', 'Browser', h('select', {}, opt(state.browsers.map(b => [b.id, b.name]), s.browser_id))), field('resume_id', 'Resume', resume),
+      h('label', {}, 'Work mode (optional)'), h('div', { className: 'checks' }, ['remote', 'hybrid', 'on-site'].map(m => h('label', {}, h('input', { type: 'checkbox', name: 'modes', value: m, checked: s.modes.includes(m) }), m))),
+      field('location', 'Location (optional)', h('input', { value: s.location || '' })), field('max_jobs', 'Most jobs per session', h('input', { type: 'number', min: 1, max: 50, value: s.max_jobs })), field('auto', 'After searching', auto), min, field('sched_kind', 'Schedule', kind), hours, time,
+      h('div', { className: 'row' }, act('Save and start', () => save(true), 'go'), act('Save', () => save(false)), s.id ? act('Delete', async () => { await api('/searches/' + s.id, 'DELETE'); location.hash = 'searches'; }, 'bad') : null));
+    return [!state.browsers.length || !state.resumes.length ? h('p', { className: 'needs_you' }, 'First add a resume and find browsers in Setup.') : null, form];
+  },
+};
+const picked = new Set(), redraw = () => { last = ''; view().catch(e => say(e.message)); };
+const itemCard = (i, platform) => h('div', { className: 'card' }, h('div', { className: 'top' }, h('h3', {}, i.who || platform), h('span', { className: 'status' + (i.unread ? ' running' : '') }, i.unread ? 'New' : '')), h('p', {}, i.text), h('p', { className: 'dim' }, [platform, i.when_text].filter(Boolean).join(' · ')),
+  h('div', { className: 'row' }, i.url ? h('a', { className: 'btn', href: i.url, target: '_blank', rel: 'noreferrer' }, 'Open') : null, act('Dismiss', () => api('/items/' + i.id, 'DELETE'))));
+const applyNames = { queued: 'Waiting to apply', applying: 'Applying now', applied: 'Applied', external: 'Apply on company site', closed: 'No longer open', failed: 'Not applied', check: 'Check on the site' };
+const canPick = j => ['', 'failed', 'check'].includes(j.apply_status);
+const jobCard = (j, pick) => h('div', { className: 'card' }, h('div', { className: 'top' }, pick && canPick(j) ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: picked.has(j.id), onchange: e => { e.target.checked ? picked.add(j.id) : picked.delete(j.id); redraw(); } }), h('h3', {}, j.title)) : h('h3', {}, j.title), h('span', { className: 'status' }, j.score + '% match')),
+  j.apply_status ? h('p', { className: 'status ' + ({ applied: 'running', applying: 'running', failed: 'failed' }[j.apply_status] || 'needs_you') }, applyNames[j.apply_status] + (j.applied_at ? ' · ' + when(j.applied_at) : '')) : null, j.apply_note ? h('p', { className: 'dim' }, j.apply_note) : null,
+  h('p', {}, [j.company, j.location, j.mode].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, j.why), j.hr_email ? h('p', {}, 'HR: ' + j.hr_email) : null, h('div', { className: 'row' }, h('a', { className: 'btn' + (j.apply_status === 'external' ? ' go' : ''), href: j.url, target: '_blank', rel: 'noreferrer' }, 'Open job'), edit('job', j.id)));
+const sessionView = s => {
+  const open = s.can_apply && !active(s) ? s.jobs.filter(canPick) : [], chosen = open.filter(j => picked.has(j.id));
+  const activity = [h('h2', {}, 'Activity'), h('ul', {}, s.events.map(e => h('li', {}, h('span', { className: 'dim' }, when(e.at) + ' '), e.text)))];
+  const bar = open.length ? h('div', { className: 'row bar' }, act(`Apply to ${chosen.length} selected`, async () => { if (!chosen.length) throw new Error('Tick at least one job first'); const r = await api(`/sessions/${s.id}/apply`, 'POST', { jobs: chosen.map(j => j.id) }); picked.clear(); location.hash = 'session/' + r.id; }, 'go'),
+    h('button', { type: 'button', onclick: () => { const all = chosen.length === open.length; open.forEach(j => all ? picked.delete(j.id) : picked.add(j.id)); redraw(); } }, chosen.length === open.length ? 'Clear all' : `Select all (${open.length})`)) : null;
+  const found = s.kind === 'lookup' ? [h('h2', {}, `Found (${s.items.length})`), s.items.map(i => itemCard(i, state.platforms.find(p => p.id === i.platform)?.name))] : [h('h2', {}, s.kind === 'apply' ? `Jobs (${s.jobs.length})` : `Jobs found (${s.jobs.length})`), bar, s.jobs.map(j => jobCard(j, open.length > 0))];
+  return [h('h2', {}, s.title), h('p', { className: 'status ' + s.status }, names[s.status]), h('p', {}, s.step), ...questions(state.questions.filter(q => q.session_id === s.id)), sessionButtons(s), ...(active(s) ? [...activity, ...found] : [...found, ...activity])];
+};
+
+// One edit screen for resumes, browsers, sessions and jobs. Saved searches have their own form.
+async function changeView(kind, id) {
+  const input = (name, label, value, props = {}) => [h('label', { htmlFor: name }, label), h('input', { id: name, name, ...props, ...(props.type === 'file' ? {} : { value: value ?? '' }) })];
+  const page = (title, fields, save, remove, back, note) => {
+    const form = h('form', { onsubmit: e => { e.preventDefault(); } }, fields.flat(), h('div', { className: 'row' }, act('Save', async () => { await save(Object.fromEntries(new FormData(form))); location.hash = back; }, 'go'),
+      h('a', { className: 'btn', href: '#' + back }, 'Cancel'), remove ? act(remove[0], async () => { await api(remove[1], 'DELETE'); location.hash = remove[2] || back; }, 'bad') : null));
+    form.querySelector('button.go').type = 'submit'; // lets the keyboard's Enter key save
+    return [h('h2', {}, title), form, note ? h('p', { className: 'dim' }, note) : null];
+  };
+  const missing = [h('p', {}, 'This item no longer exists.')];
+  if (kind === 'resume') {
+    const r = state.resumes.find(x => x.id === +id); if (!r) return missing;
+    return page('Edit resume', [input('name', 'Name', r.name), input('newpdf', 'Replace the PDF (optional)', undefined, { type: 'file', accept: 'application/pdf' })], async o => {
+      const f = $('#newpdf').files[0]; if (f) await api(`/resumes/${id}/file`, 'PUT', f, { 'x-name': encodeURIComponent(f.name) });
+      await api('/resumes/' + id, 'PUT', { name: f && o.name === r.name ? f.name : o.name });
+    }, ['Delete', '/resumes/' + id], 'setup', 'Saved searches that use this resume will use the new version from their next run.');
+  }
+  if (kind === 'detail') {
+    const d = id === 'new' ? {} : state.details.find(x => x.id === +id); if (!d) return missing;
+    return page(d.id ? 'Edit detail' : 'Add a detail', [input('question', 'Detail', d.question, { placeholder: 'What is your notice period?' }), input('answer', 'Your answer', d.answer, { placeholder: '30 days' })],
+      o => api(d.id ? '/details/' + d.id : '/details', d.id ? 'PUT' : 'POST', o), d.id ? ['Delete', '/details/' + d.id] : null, 'setup', 'Never save passwords, codes or ID and bank numbers here.');
+  }
+  if (kind === 'browser') {
+    const b = state.browsers.find(x => x.id === id); if (!b) return missing;
+    return page('Edit browser', [input('name', 'Name', b.name)], o => api('/browsers/' + id, 'PUT', o), ['Remove', '/browsers/' + id], 'setup', 'Give it a name you will recognise, such as the account signed in there. Find browsers adds a removed one again.');
+  }
+  if (kind === 'session') {
+    const s = await api('/sessions/' + Number(id));
+    return page('Edit session', [input('title', 'Name', s.title)], o => api('/sessions/' + id, 'PUT', o), ['Delete', '/sessions/' + id, 'sessions'], 'session/' + id, 'To change what it searches for, edit its saved search. Deleting a session also deletes its jobs, and later searches may find them again. Jobs you applied to are kept.');
+  }
+  if (kind === 'job') {
+    const j = await api('/jobs/' + Number(id)), modes = h('select', { id: 'mode', name: 'mode' }, [['', 'Not known'], ['remote', 'remote'], ['hybrid', 'hybrid'], ['on-site', 'on-site']].map(([v, t]) => h('option', { value: v, selected: v === j.mode }, t)));
+    return page('Edit job', [input('title', 'Title', j.title), input('company', 'Company', j.company), input('location', 'Location', j.location), [h('label', { htmlFor: 'mode' }, 'Work mode'), modes], input('hr_email', 'HR email', j.hr_email, { type: 'email' }),
+      input('score', 'Match (0 to 100)', j.score, { type: 'number', min: 0, max: 100 }), input('why', 'Note', j.why), input('url', 'Link', j.url, { type: 'url' })], o => api('/jobs/' + id, 'PUT', o), ['Remove', '/jobs/' + id], j.session_id ? 'session/' + j.session_id : 'applied', 'A removed job will not come back in later searches.');
+  }
+  return missing;
+}
+async function view(force) {
+  $('#nav').hidden = !token;
+  if (!token) return main.replaceChildren(h('p', {}, 'Open the pairing page on the PC and scan its QR code with this phone.'));
+  if (!state) return main.replaceChildren(h('p', { className: 'dim' }, 'Loading from the PC'));
+  const at = location.hash, [name, id, key] = (location.hash.slice(1) || 'sessions').split('/');
+  for (const a of $('#nav').children) { const on = a.hash.slice(1) === ({ session: 'sessions', edit: 'searches', applied: 'sessions', change: { resume: 'setup', browser: 'setup', detail: 'setup' }[id] || 'sessions' }[name] || name); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); }
+  $('#pc').textContent = 'Connected to ' + state.pc;
+  let s = null; if (name === 'session') s = await api('/sessions/' + Number(id));
+  if ((name === 'edit' || name === 'change') && !force && last) return; // do not redraw over what someone is typing
+  let done = null; if (name === 'applied') done = await api('/applied');
+  if (at !== location.hash) return; // moved to another page while loading
+  if (name === 'change') { const el = await changeView(id, key); if (at !== location.hash) return; last = 'change'; return main.replaceChildren(...el.filter(Boolean)); }
+  $('#nav').firstChild.textContent = 'Sessions' + (state.questions.length ? ` (${state.questions.length} to answer)` : '');
+  if (!force && last && main.contains(document.activeElement) && (/^(q\d|le$)/.test(document.activeElement.id) || document.activeElement.tagName === 'SELECT')) return;
+  const now = JSON.stringify([name, id, s || done || state, s && state.questions, picked.size, Object.keys(armed).filter(k => armed[k] > Date.now())]); if (now === last) return; last = now;
+  main.replaceChildren(...[s ? sessionView(s) : done ? [h('h2', {}, `Applied jobs (${done.length})`), done.map(j => jobCard(j))] : (views[name] || views.sessions)(id)].flat(Infinity).filter(Boolean));
+}
+async function refresh() { if (!token || busy) return; busy = true; try { state = await api('/state'); await view(); } finally { busy = false; } }
+const poll = async () => { if (!document.hidden) try { await refresh(); if ($('#notice').dataset.net) { say(''); delete $('#notice').dataset.net; } } catch (e) { say(e.message); $('#notice').dataset.net = 1; } setTimeout(poll, 3000); };
+addEventListener('hashchange', async () => { const c = /^#pair=(\w+)$/.exec(location.hash); if (c) return pair(c[1]); last = ''; say(''); scrollTo(0, 0); await view(true).catch(e => say(e.message)); });
+async function pair(code) {
+  history.replaceState(null, '', '/');
+  try { const r = await api('/pair', 'POST', { code, name: /Android[^;)]*(; [^;)]+)?/.exec(navigator.userAgent)?.[0] || navigator.platform || 'Phone' }); token = localStorage.token = r.token; last = ''; view(); await refresh(); } catch (e) { say(e.message); view(); }
+}
+const c = /^#pair=(\w+)$/.exec(location.hash); if (c) await pair(c[1]); else view(); poll();

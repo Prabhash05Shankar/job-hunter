@@ -1,0 +1,236 @@
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { randomBytes, createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import QRCode from 'qrcode';
+import { extractText, getDocumentProxy } from 'unpdf';
+import { DATA, all, get, run } from './db.mjs';
+import { guard, noteTabs, nextRun, mcp, cleanJob, questionKey, asksSecret, emailIn } from './logic.mjs';
+import * as W from './worker.mjs';
+
+const PORT = Number(process.env.JH_PORT || 4717), ADMIN = PORT + 1, LAN = process.argv.includes('--lan');
+const adminBase = `http://127.0.0.1:${ADMIN}`;
+W.setAdminBase(adminBase);
+if (process.env.JH_TEST) W.platforms.test = { name: 'Test site', test: true, origin: adminBase, profile: `${adminBase}/mock/profile`, ready: true, apply: true, lookup: true, inbox: `Open ${adminBase}/mock/inbox` };
+const hash = t => createHash('sha256').update(t).digest('hex');
+const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const codes = new Map(); // pairing code -> expiry
+let refreshing = null;
+
+const body = (req, max = 1e6) => new Promise((ok, no) => {
+  const parts = []; let n = 0;
+  req.on('data', d => { n += d.length; if (n > max) { no(Object.assign(new Error('File is too large'), { status: 413 })); req.destroy(); } else parts.push(d); });
+  req.on('end', () => ok(Buffer.concat(parts))); req.on('error', no);
+});
+const json = async (req, max) => { try { return JSON.parse((await body(req, max)).toString() || '{}'); } catch (e) { throw e.status ? e : Object.assign(new Error('Invalid request'), { status: 400 }); } };
+const send = (res, status, data, type = 'application/json') => {
+  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+  res.end(type === 'application/json' ? JSON.stringify(data) : data);
+};
+const serve = fn => (req, res) => fn(req, res).catch(e => { if (!e.status) console.error(e); if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong on the PC' }); });
+
+function searchInput(b) {
+  const s = (v, n = 120) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+  const o = { domain: s(b.domain), platform: s(b.platform), email: s(b.email), browser_id: s(b.browser_id), resume_id: Number(b.resume_id), location: s(b.location),
+    modes: (Array.isArray(b.modes) ? b.modes : []).filter(m => ['remote', 'hybrid', 'on-site'].includes(m)), max_jobs: Math.max(1, Math.min(50, Math.round(Number(b.max_jobs)) || 20)),
+    sched_kind: ['every', 'daily'].includes(b.sched_kind) ? b.sched_kind : 'none', sched_value: s(String(b.sched_value ?? ''), 5), auto_apply: Math.max(0, Math.min(100, Math.round(Number(b.auto_apply)) || 0)) };
+  if (!o.domain) fail(400, 'Enter a domain, such as Android Developer');
+  if (!W.platforms[o.platform]?.ready) fail(400, 'That platform is not available yet');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(o.email)) fail(400, 'Enter the account email for this platform');
+  if (!get('SELECT 1 FROM browsers WHERE id=?', o.browser_id)) fail(400, 'Choose a browser');
+  if (!get('SELECT 1 FROM resumes WHERE id=?', o.resume_id)) fail(400, 'Choose a resume');
+  o.next_run = nextRun(o.sched_kind, o.sched_value);
+  if (o.sched_kind !== 'none' && !o.next_run) fail(400, 'Check the schedule');
+  return o;
+}
+const pub = path.join(import.meta.dirname, '..', 'web');
+
+async function api(req, res) {
+  const url = new URL(req.url, 'http://x'), p = url.pathname, m = req.method;
+  if (m === 'GET' && p === '/') {
+    res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'");
+    return send(res, 200, readFileSync(path.join(pub, 'index.html')), 'text/html; charset=utf-8');
+  }
+  const files = { '/app.js': 'text/javascript', '/style.css': 'text/css', '/manifest.webmanifest': 'application/manifest+json', '/icon.svg': 'image/svg+xml' };
+  if (m === 'GET' && files[p]) return send(res, 200, readFileSync(path.join(pub, p)), files[p]);
+  if (m === 'POST' && p === '/api/pair') {
+    const b = await json(req), exp = codes.get(b.code); codes.delete(b.code);
+    if (!exp || exp < Date.now()) fail(401, 'This QR code has expired. Show a new one on the PC.');
+    const token = randomBytes(32).toString('base64url');
+    run('INSERT INTO devices(name,token_hash,created,last_seen) VALUES(?,?,?,?)', String(b.name || 'Phone').slice(0, 60), hash(token), Date.now(), Date.now());
+    return send(res, 200, { token, pc: os.hostname() });
+  }
+  const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
+  if (!token || !run('UPDATE devices SET last_seen=? WHERE token_hash=?', Date.now(), hash(token)).changes) fail(401, 'This phone is not paired');
+
+  if (m === 'GET' && p === '/api/state') return send(res, 200, {
+    pc: os.hostname(), platforms: Object.entries(W.platforms).map(([id, x]) => ({ id, name: x.name, ready: !!x.ready, apply: !!x.apply, lookup: !!x.lookup })),
+    searches: all('SELECT s.*, r.name resume_name, b.name browser_name FROM searches s LEFT JOIN resumes r ON r.id=s.resume_id LEFT JOIN browsers b ON b.id=s.browser_id ORDER BY s.id DESC').map(s => ({ ...s, modes: JSON.parse(s.modes) })),
+    sessions: all(`SELECT id,kind,search_id,title,status,step,trigger,created,started,ended,CASE kind WHEN 'lookup' THEN (SELECT count(*) FROM items i WHERE i.session_id=sessions.id) WHEN 'apply' THEN (SELECT count(*) FROM jobs j WHERE j.apply_session=sessions.id AND j.apply_status='applied') ELSE (SELECT count(*) FROM jobs j WHERE j.session_id=sessions.id AND j.hidden=0) END jobs FROM sessions ORDER BY id DESC LIMIT 50`),
+    questions: all("SELECT q.id,q.session_id,q.kind,q.question,q.why,q.options,s.title FROM questions q JOIN sessions s ON s.id=q.session_id WHERE q.status='open' ORDER BY q.id").map(q => ({ ...q, options: JSON.parse(q.options) })),
+    items: all('SELECT * FROM items WHERE hidden=0 ORDER BY id DESC LIMIT 150'), applied: get("SELECT count(*) n FROM jobs WHERE apply_status='applied'").n,
+    accounts: all("SELECT platform,email,browser_id FROM searches UNION SELECT json_extract(config,'$.platform'),json_extract(config,'$.email'),json_extract(config,'$.browser_id') FROM sessions WHERE kind='lookup'").filter(a => W.platforms[a.platform]?.lookup),
+    details: all('SELECT id,question,answer FROM details ORDER BY question'),
+    resumes: all('SELECT id,name,created,text FROM resumes ORDER BY id DESC').map(({ text, ...r }) => ({ ...r, email: emailIn(text) })), browsers: all('SELECT id,name,seen FROM browsers ORDER BY name') });
+  if (m === 'POST' && p === '/api/browsers/refresh') {
+    refreshing ??= W.refreshBrowsers().finally(() => { refreshing = null; });
+    try { return send(res, 200, await refreshing); } catch (e) { fail(502, e.message); }
+  }
+  const pdfUpload = async () => {
+    const name = path.basename(decodeURIComponent(String(req.headers['x-name'] || 'resume.pdf'))).slice(0, 100), pdf = await body(req, 8e6);
+    if (pdf.subarray(0, 5).toString() !== '%PDF-') fail(400, 'Choose a PDF file');
+    let text = ''; try { text = (await extractText(await getDocumentProxy(new Uint8Array(pdf)), { mergePages: true })).text.trim(); } catch { fail(400, 'This PDF could not be read'); }
+    if (text.length < 50) fail(400, 'No text found in this PDF. Export it from Word or Docs instead of scanning it.');
+    const file = randomBytes(12).toString('hex') + '.pdf'; writeFileSync(path.join(DATA, 'resumes', file), pdf);
+    return { name, text, file };
+  };
+  const dropPdf = f => { try { unlinkSync(path.join(DATA, 'resumes', path.basename(f))); } catch {} };
+  const label = v => { const s = typeof v === 'string' ? v.trim().slice(0, 100) : ''; return s || fail(400, 'Enter a name'); };
+  if (m === 'POST' && p === '/api/resumes') {
+    const { name, text, file } = await pdfUpload();
+    return send(res, 200, { id: Number(run('INSERT INTO resumes(name,file,text,created) VALUES(?,?,?,?)', name, file, text, Date.now()).lastInsertRowid) });
+  }
+  if (m === 'GET' && p === '/api/applied') return send(res, 200, all("SELECT * FROM jobs WHERE apply_status='applied' ORDER BY applied_at DESC LIMIT 300"));
+  if (m === 'POST' && p === '/api/lookup') {
+    const b = await json(req), email = String(b.email || '').trim();
+    if (!W.platforms[b.platform]?.lookup) fail(400, 'Choose a platform'); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter the account email'); if (!get('SELECT 1 FROM browsers WHERE id=?', String(b.browser_id))) fail(400, 'Choose a browser');
+    if (get("SELECT 1 FROM sessions WHERE kind='lookup' AND status IN ('queued','running') AND json_extract(config,'$.platform')=? AND json_extract(config,'$.email')=?", b.platform, email)) fail(409, 'This account is already being checked');
+    return send(res, 200, { id: W.createLookup({ platform: b.platform, email, browser_id: b.browser_id }, 'you') });
+  }
+  if (m === 'POST' && p === '/api/searches') {
+    const o = searchInput(await json(req));
+    const id = Number(run('INSERT INTO searches(domain,platform,email,browser_id,resume_id,modes,location,max_jobs,sched_kind,sched_value,next_run,auto_apply,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      o.domain, o.platform, o.email, o.browser_id, o.resume_id, JSON.stringify(o.modes), o.location, o.max_jobs, o.sched_kind, o.sched_value, o.next_run, o.auto_apply, Date.now()).lastInsertRowid);
+    return send(res, 200, { id });
+  }
+  const detail = b => {
+    const o = { question: label(b.question), answer: label(b.answer) };
+    if (asksSecret(o.question)) fail(400, 'Do not save passwords, codes or ID and bank numbers here'); return o;
+  };
+  if (m === 'POST' && p === '/api/details') {
+    const o = detail(await json(req)); run('INSERT INTO details(question,key,answer,updated) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET answer=excluded.answer, updated=excluded.updated', o.question, questionKey(o.question), o.answer, Date.now()); return send(res, 200, {});
+  }
+  const br = /^\/api\/browsers\/([\w-]+)$/.exec(p);
+  if (br && m === 'PUT') { const n = label((await json(req)).name); if (!run('UPDATE browsers SET name=? WHERE id=?', n, br[1]).changes) fail(404, 'Browser not found'); return send(res, 200, {}); }
+  if (br && m === 'DELETE') { if (get('SELECT 1 FROM searches WHERE browser_id=?', br[1])) fail(409, 'A saved search uses this browser'); run('DELETE FROM browsers WHERE id=?', br[1]); return send(res, 200, {}); }
+  const r = /^\/api\/(searches|sessions|resumes|jobs|details|questions|items)\/(\d+)(?:\/(\w+))?$/.exec(p); if (!r) fail(404, 'Not found');
+  const [, kind, sid, act] = r, id = Number(sid);
+  if (kind === 'searches') {
+    if (!get('SELECT 1 FROM searches WHERE id=?', id)) fail(404, 'Search not found');
+    if (m === 'POST' && act === 'start') return send(res, 200, { id: W.createSession(id, 'you') });
+    if (m === 'PUT' && !act) {
+      const o = searchInput(await json(req));
+      run('UPDATE searches SET domain=?,platform=?,email=?,browser_id=?,resume_id=?,modes=?,location=?,max_jobs=?,sched_kind=?,sched_value=?,next_run=?,auto_apply=? WHERE id=?',
+        o.domain, o.platform, o.email, o.browser_id, o.resume_id, JSON.stringify(o.modes), o.location, o.max_jobs, o.sched_kind, o.sched_value, o.next_run, o.auto_apply, id);
+      return send(res, 200, { id });
+    }
+    if (m === 'DELETE' && !act) { run('DELETE FROM searches WHERE id=?', id); return send(res, 200, {}); }
+  }
+  if (kind === 'sessions') {
+    if (m === 'GET' && !act) {
+      const s = get('SELECT id,kind,config,search_id,title,status,step,trigger,created,started,ended FROM sessions WHERE id=?', id) || fail(404, 'Session not found');
+      const cfg = JSON.parse(s.config || '{}'); delete s.config;
+      return send(res, 200, { ...s, can_apply: !!W.platforms[cfg.platform]?.apply, items: all('SELECT * FROM items WHERE session_id=? AND hidden=0 ORDER BY id', id), jobs: all('SELECT * FROM jobs WHERE (session_id=? OR apply_session=?) AND hidden=0 ORDER BY score DESC, id', id, id), events: all('SELECT at,kind,text FROM events WHERE session_id=? ORDER BY id DESC LIMIT 100', id) });
+    }
+    if (m === 'PUT' && !act) { const t = label((await json(req)).title); if (!run('UPDATE sessions SET title=? WHERE id=?', t, id).changes) fail(404, 'Session not found'); return send(res, 200, {}); }
+    if (m === 'DELETE' && !act) {
+      if (get("SELECT 1 FROM sessions WHERE id=? AND status IN ('queued','running')", id)) fail(409, 'Stop this session first');
+      W.deleteSession(id); return send(res, 200, {});
+    }
+    if (m === 'POST' && act === 'stop') return send(res, 200, { ok: W.stopSession(id) });
+    if (m === 'POST' && act === 'apply') { const b = await json(req); return send(res, 200, { id: W.createApply(id, Array.isArray(b.jobs) ? b.jobs : [], 'you') }); }
+    if (m === 'POST' && act === 'continue') return send(res, 200, { ok: W.resumeSession(id) });
+  }
+  if (kind === 'questions' && m === 'POST' && act === 'answer') {
+    const b = await json(req), a = typeof b.answer === 'string' ? b.answer.trim().slice(0, 500) : ''; if (!a) fail(400, 'Enter an answer');
+    if (!W.answerQuestion(id, a, b.remember === true)) fail(409, 'This question is no longer open'); return send(res, 200, {});
+  }
+  if (kind === 'items' && m === 'DELETE' && !act) { run('UPDATE items SET hidden=1 WHERE id=?', id); return send(res, 200, {}); }
+  if (kind === 'details' && !act) {
+    if (!get('SELECT 1 FROM details WHERE id=?', id)) fail(404, 'Detail not found');
+    if (m === 'DELETE') { run('DELETE FROM details WHERE id=?', id); return send(res, 200, {}); }
+    if (m === 'PUT') { const o = detail(await json(req)); if (get('SELECT 1 FROM details WHERE key=? AND id<>?', questionKey(o.question), id)) fail(409, 'You already saved this detail');
+      run('UPDATE details SET question=?,key=?,answer=?,updated=? WHERE id=?', o.question, questionKey(o.question), o.answer, Date.now(), id); return send(res, 200, {}); }
+  }
+  if (kind === 'jobs' && !act) {
+    const j = get('SELECT * FROM jobs WHERE id=? AND hidden=0', id) || fail(404, 'Job not found');
+    if (m === 'GET') return send(res, 200, j);
+    if (m === 'DELETE') { run('UPDATE jobs SET hidden=1 WHERE id=?', id); return send(res, 200, {}); } // kept hidden so later searches do not bring it back
+    if (m === 'PUT') {
+      const b = await json(req), platform = W.platforms[j.platform], c = platform && cleanJob({ ...j, ...b }, platform);
+      if (!c) fail(400, `Enter a title and a full link on ${platform?.name || 'the platform'}`);
+      if (String(b.hr_email ?? '').trim() && !c.hr_email) fail(400, 'Check the HR email address');
+      if (get('SELECT 1 FROM jobs WHERE platform=? AND url=? AND id<>?', j.platform, c.url, id)) fail(409, 'Another job already has this link');
+      run('UPDATE jobs SET url=?,title=?,company=?,location=?,mode=?,score=?,why=?,hr_email=? WHERE id=?', c.url, c.title, c.company, c.location, c.mode, c.score, c.why, c.hr_email, id);
+      return send(res, 200, {});
+    }
+  }
+  if (kind === 'resumes' && m === 'PUT') {
+    const old = get('SELECT file FROM resumes WHERE id=?', id) || fail(404, 'Resume not found');
+    if (act === 'file') { const n = await pdfUpload(); run('UPDATE resumes SET name=?,file=?,text=? WHERE id=?', n.name, n.file, n.text, id); dropPdf(old.file); return send(res, 200, {}); }
+    if (!act) { run('UPDATE resumes SET name=? WHERE id=?', label((await json(req)).name), id); return send(res, 200, {}); }
+  }
+  if (kind === 'resumes' && m === 'DELETE' && !act) {
+    if (get('SELECT 1 FROM searches WHERE resume_id=?', id)) fail(409, 'A saved search uses this resume');
+    const f = get('SELECT file FROM resumes WHERE id=?', id);
+    if (f) { run('DELETE FROM resumes WHERE id=?', id); dropPdf(f.file); }
+    return send(res, 200, {});
+  }
+  fail(404, 'Not found');
+}
+
+// The address a phone uses. Tailscale gives one that stays the same everywhere.
+const tailscale = () => new Promise(ok => execFile(process.env.JH_TAILSCALE || 'C:/Program Files/Tailscale/tailscale.exe', ['status', '--json'], { windowsHide: true, timeout: 5000 }, (e, out) => {
+  try { const d = JSON.parse(out); ok(d.BackendState === 'Running' && d.Self.DNSName ? 'https://' + d.Self.DNSName.replace(/\.$/, '') : null); } catch { ok(null); }
+}));
+async function phoneUrl() {
+  if (process.env.JH_URL) return process.env.JH_URL.replace(/\/$/, '');
+  const t = await tailscale(); if (t) return t;
+  if (!LAN) return null;
+  const ip = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal && /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))/.test(i.address))?.address;
+  return ip ? `http://${ip}:${PORT}` : null;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+
+// PC-only port: pairing page, browser check and the action guard. Never forwarded to the internet or Wi-Fi.
+async function admin(req, res) {
+  if (req.headers.host !== `127.0.0.1:${ADMIN}`) fail(403, 'Open this on the PC');
+  const p = new URL(req.url, 'http://x').pathname, m = req.method;
+  let r;
+  if (m === 'POST' && (r = /^\/guard\/(\w+)$/.exec(p))) {
+    const st = W.guards.get(r[1]); if (!st) fail(403, 'Session ended');
+    const b = await json(req, 2e7);
+    if (b.hook_event_name === 'PostToolUse') { if (st.tabs) noteTabs(st, b.tool_response); return send(res, 200, { block: null }); }
+    return send(res, 200, { block: guard(st, String(b.tool_name), b.tool_input || {}) });
+  }
+  if ((r = /^\/mcp\/(\w+)$/.exec(p))) {
+    const st = W.guards.get(r[1]); if (!st?.report) fail(403, 'Session ended');
+    if (m !== 'POST') fail(405, 'Not supported');
+    const out = await mcp(await json(req), st.report);
+    if (out) return send(res, 200, out); res.writeHead(202); return res.end();
+  }
+  if (m === 'GET' && (r = /^\/check\/(\w+)$/.exec(p))) {
+    for (const st of W.guards.values()) if (st.check === r[1] && st.selected) { st.verified = true; return send(res, 200, '<h1>Browser confirmed on this PC</h1>', 'text/html'); }
+    fail(404, 'Unknown check');
+  }
+  if (m === 'POST' && (r = /^\/remove\/(\d+)$/.exec(p))) {
+    if (req.headers.origin !== adminBase) fail(403, 'Not allowed');
+    run('DELETE FROM devices WHERE id=?', Number(r[1])); res.writeHead(303, { location: '/' }); return res.end();
+  }
+  if (m === 'GET' && p === '/') {
+    const base = await phoneUrl(); let qr = '<p>No phone address yet. Set up Tailscale (see README), then reload.</p>';
+    if (base) { const code = randomBytes(16).toString('hex'); for (const [k, e] of codes) if (e < Date.now()) codes.delete(k); codes.set(code, Date.now() + 120e3);
+      qr = `<div style="width:280px">${await QRCode.toString(`${base}/#pair=${code}`, { type: 'svg' })}</div><p>Scan with the phone camera within 2 minutes. Reload for a new code.</p><p><a href="${esc(base)}/#pair=${code}">Or open it on this PC</a> (${esc(base)})</p>`; }
+    const devs = all('SELECT * FROM devices ORDER BY id').map(d => `<li>${esc(d.name)}, last seen ${new Date(d.last_seen).toLocaleString()} <form method="post" action="/remove/${d.id}" style="display:inline"><button>Remove</button></form></li>`).join('');
+    return send(res, 200, `<!doctype html><meta charset="utf-8"><title>Job Hunter: pair a phone</title><body style="font:16px system-ui;max-width:560px;margin:40px auto"><h1>Pair a phone with ${esc(os.hostname())}</h1>${qr}<h2>Paired phones</h2><ul>${devs || '<li>None</li>'}</ul>`, 'text/html; charset=utf-8');
+  }
+  if (process.env.JH_TEST && m === 'GET' && p.startsWith('/mock/')) { const { mock } = await import('../test/mock-site.mjs'); return send(res, 200, mock(new URL(req.url, 'http://x')), 'text/html'); }
+  fail(404, 'Not found');
+}
+W.recover();
+http.createServer(serve(admin)).listen(ADMIN, '127.0.0.1');
+http.createServer(serve(api)).listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => { console.log(`Job Hunter is running. Pair a phone: ${adminBase}`); W.pump(); });
+setInterval(() => { try { W.tick(); } catch (e) { console.error(e); } }, 15e3);
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { W.stopAll(); setTimeout(() => process.exit(0), 1500); });
