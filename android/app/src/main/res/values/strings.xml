@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Job Hunter</string>
+    <string name="welcome_title">Connect to your PC</string>
+    <string name="welcome_body">1. Turn on Tailscale on this phone.\n2. On the PC, start Job Hunter and open http://127.0.0.1:4718\n3. Scan the QR code shown there.</string>
+    <string name="scan">Scan QR code</string>
+    <string name="opening_scanner">Opening the scanner. The first time can take a few seconds.</string>
+    <string name="paste_hint">Or paste the pairing link</string>
+    <string name="connect">Connect</string>
+    <string name="connecting">Connecting to your PC</string>
+    <string name="bad_code">This is not a Job Hunter code. Scan the one on the PC\'s pairing page.</string>
+    <string name="offline_title">Your PC cannot be reached</string>
+    <string name="offline_body">Check that:\n\n• the PC is on and awake\n• Job Hunter is running on it\n• Tailscale is on, on this phone</string>
+    <string name="retry">Try again</string>
+    <string name="other_pc">Connect to another PC</string>
+    <string name="no_app">No app on this phone can open this link</string>
+    <string name="channel_questions">Questions from Claude</string>
+    <string name="channel_sessions">Finished sessions</string>
+</resources>

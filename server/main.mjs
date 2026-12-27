@@ -92,6 +92,11 @@ async function api(req, res) {
     const { name, text, file } = await pdfUpload();
     return send(res, 200, { id: Number(run('INSERT INTO resumes(name,file,text,created) VALUES(?,?,?,?)', name, file, text, Date.now()).lastInsertRowid) });
   }
+  if (m === 'GET' && p === '/api/alerts') { // small answer for the Android app's background checks
+    const since = Number(url.searchParams.get('since')) || 0, now = Date.now(), label = { done: 'finished', failed: 'failed', needs_you: 'needs you' };
+    return send(res, 200, { now, active: get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n, questions: all("SELECT id,session_id,question FROM questions WHERE status='open' ORDER BY id").map(q => ({ ...q, id: String(q.id) })),
+      sessions: all("SELECT id,title,status,substr(step,1,300) step FROM sessions s WHERE ended>? AND ended<=? AND status IN ('done','failed','needs_you') AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.session_id=s.id AND q.status='open') ORDER BY id LIMIT 10", since, now).map(s => ({ ...s, label: label[s.status] })) });
+  }
   if (m === 'GET' && p === '/api/applied') return send(res, 200, all("SELECT * FROM jobs WHERE apply_status='applied' ORDER BY applied_at DESC LIMIT 300"));
   if (m === 'POST' && p === '/api/lookup') {
     const b = await json(req), email = String(b.email || '').trim();

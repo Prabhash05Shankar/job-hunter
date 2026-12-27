@@ -76,6 +76,10 @@ A saved search can repeat every N hours or daily at a set time. A run is skipped
 
 Read-only check of notifications, connection requests, messages and invites. Conversations are not opened. Items can be dismissed.
 
+## Android app
+
+A small Kotlin app in `android/`. The screens come from the PC, so they always match the server. The app adds QR scanning, notifications, the file picker, and opening links in other apps. It asks the PC for news every 15 minutes, or about every minute while a session runs; Android may delay this to save battery.
+
 ## Read-only guard
 
 Search sessions have no click, type or script tools. The server checks every browser action: right browser, on this PC, and only the chosen platform's pages.

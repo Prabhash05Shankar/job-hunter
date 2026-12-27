@@ -18,7 +18,7 @@ Job Hunter looks for jobs for you and applies to the ones you choose. You contro
 | Apply to jobs | Yes (new, start with one job) | Not yet | Not yet |
 | Check notifications, connection requests and messages | Yes (new) | Yes (new) | Not yet |
 
-Not ready yet: applying on company websites, writing emails to HR, and phone notifications.
+Not ready yet: applying on company websites, and writing emails to HR.
 
 ## Before you start: please read
 
@@ -44,9 +44,10 @@ Not ready yet: applying on company websites, writing emails to HR, and phone not
 4. **Claude in Chrome**, a Chrome extension: https://claude.com/chrome. Sign in with the **same** Claude account.
 5. **Tailscale**, which lets your phone reach your PC privately from anywhere: https://tailscale.com/download. Sign in.
 
-### Step 2: Install Tailscale on your phone
+### Step 2: Set up your phone
 
-Get it from the app store, sign in with the **same** Tailscale account, and turn it on.
+1. Install **Tailscale** from the app store, sign in with the **same** Tailscale account, and turn it on.
+2. Android only: install the **Job Hunter app**. Ask the owner for the file `app-release.apk`, open it on your phone and allow the install. On other phones, use the web page instead: scan the QR code with the camera.
 
 ### Step 3: Download Job Hunter
 
@@ -91,8 +92,10 @@ You do this each time you restart your PC.
 **The first time only,** connect your phone:
 
 1. On the PC, open http://127.0.0.1:4718. You will see a QR code.
-2. Scan it with your phone camera within 2 minutes, and open the link.
-3. When you see "Connected to" and your PC's name, it worked. Add the page to your home screen so it opens like an app.
+2. Open the Job Hunter app and tap **Scan QR code**. Do this within 2 minutes.
+3. When you see "Connected to" and your PC's name, it worked. Allow notifications so the app can tell you when Claude has a question.
+
+Without the app, scan the code with your phone camera and open the link. Then add the page to your home screen.
 
 You do not need to scan again. If the code has expired, reload the page for a new one.
 
@@ -130,7 +133,7 @@ Open **Sessions** to watch. Tap a card to see what Claude is doing right now.
 
 ### 4. Answer questions
 
-If you see **Claude needs an answer**, tap a choice or type your reply. Keep **Remember for next time** ticked and it will not ask again. If you are away, the session waits and carries on after you answer. There are no alerts yet, so open the app now and then to check.
+If you see **Claude needs an answer**, tap a choice or type your reply. Keep **Remember for next time** ticked and it will not ask again. If you are away, the session waits and carries on after you answer. The Android app sends you a notification. It can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
 
 ### 5. Run it by itself (optional)
 
@@ -166,6 +169,7 @@ Open **Look up** and choose an account to check. It collects notifications, conn
 ## For developers
 
 - How it is designed: [docs/WORKFLOW.md](docs/WORKFLOW.md)
+- Android app: `cd android`, then `gradlew.bat assembleRelease`. The file is `android/app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key of the PC that built it, so always build updates on the same PC.
 - `npm test`: quick rule checks
 - `node test/edit.mjs`: editing and deleting, without Claude
 - `node test/e2e.mjs` and `node test/apply.mjs`: full runs with real Claude and Chrome on a fake job site. `apply.mjs` and `control.mjs` contain a browser ID that you must change to your own.

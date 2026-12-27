@@ -12,6 +12,7 @@ async function api(path, method = 'GET', data, headers = {}) {
   catch { throw new Error('The PC cannot be reached. Check that it is on and connected.'); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== '/pair') { localStorage.removeItem('token'); token = null; last = ''; view(); }
+  if (r.status === 502) throw new Error('Job Hunter is not running on the PC. Start it there.');
   if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j;
 }
 const act = (label, fn, cls = '') => h('button', { className: cls, type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; try { say(''); await fn(); document.activeElement?.blur(); last = ''; await refresh(); } catch (x) { say(x.message); } finally { b.disabled = false; } } }, label);
@@ -142,7 +143,7 @@ async function changeView(kind, id) {
 }
 async function view(force) {
   $('#nav').hidden = !token;
-  if (!token) return main.replaceChildren(h('p', {}, 'Open the pairing page on the PC and scan its QR code with this phone.'));
+  if (!token) return main.replaceChildren(h('p', {}, 'Open the pairing page on the PC and scan its QR code with this phone.'), navigator.userAgent.includes('JobHunterApp') ? h('div', { className: 'row' }, h('a', { className: 'btn go', href: 'jobhunter://connect' }, 'Connect again')) : '');
   if (!state) return main.replaceChildren(h('p', { className: 'dim' }, 'Loading from the PC'));
   const at = location.hash, [name, id, key] = (location.hash.slice(1) || 'sessions').split('/');
   for (const a of $('#nav').children) { const on = a.hash.slice(1) === ({ session: 'sessions', edit: 'searches', applied: 'sessions', change: { resume: 'setup', browser: 'setup', detail: 'setup' }[id] || 'sessions' }[name] || name); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); }
@@ -152,7 +153,7 @@ async function view(force) {
   let done = null; if (name === 'applied') done = await api('/applied');
   if (at !== location.hash) return; // moved to another page while loading
   if (name === 'change') { const el = await changeView(id, key); if (at !== location.hash) return; last = 'change'; return main.replaceChildren(...el.filter(Boolean)); }
-  $('#nav').firstChild.textContent = 'Sessions' + (state.questions.length ? ` (${state.questions.length} to answer)` : '');
+  $('#nav').firstChild.textContent = 'Sessions' + (state.questions.length ? ` (${state.questions.length})` : '');
   if (!force && last && main.contains(document.activeElement) && (/^(q\d|le$)/.test(document.activeElement.id) || document.activeElement.tagName === 'SELECT')) return;
   const now = JSON.stringify([name, id, s || done || state, s && state.questions, picked.size, Object.keys(armed).filter(k => armed[k] > Date.now())]); if (now === last) return; last = now;
   main.replaceChildren(...[s ? sessionView(s) : done ? [h('h2', {}, `Applied jobs (${done.length})`), done.map(j => jobCard(j))] : (views[name] || views.sessions)(id)].flat(Infinity).filter(Boolean));
