@@ -6,7 +6,7 @@ header,main,#notice{max-width:640px;margin:auto;padding:0 16px}header{padding-to
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}.top{display:flex;justify-content:space-between;gap:12px}.status{font-size:14px;font-weight:600;white-space:nowrap}.running{color:var(--go)}.needs_you{color:var(--warn)}.failed{color:var(--bad)}
 button,.btn{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
 button.go,.btn.go{background:var(--go);color:var(--on);border-color:var(--go)}button.bad{color:var(--bad)}button:disabled{opacity:.55}
-label{display:block;margin:14px 0 4px;font-weight:600}input,select{font:inherit;width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+label{display:block;margin:14px 0 4px;font-weight:600}input,select,textarea{font:inherit;width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 .checks{display:flex;gap:16px;flex-wrap:wrap}.checks label{font-weight:400;display:flex;align-items:center;gap:8px;margin:0;min-height:44px}.checks input{width:20px;min-height:20px}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}nav[hidden]{display:none}nav a{flex:1;text-align:center;padding:16px 4px;color:var(--dim);text-decoration:none}nav a[aria-current]{color:var(--go);font-weight:700}
 main a:not(.btn){color:var(--go)}ul{padding-left:18px}li{margin:6px 0}:focus-visible{outline:3px solid var(--go);outline-offset:2px}

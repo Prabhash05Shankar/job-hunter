@@ -14,7 +14,7 @@ try {
   ok('nothing selected is refused', (await api('/sessions/1/apply', 'POST', { jobs: [] })).s === 400);
   const a = (await api('/sessions/1/apply', 'POST', { jobs: [1, 3] })).j.id, l = (await api('/lookup', 'POST', { platform: 'test', email: 'tester@example.com', browser_id: B })).j.id;
   ok('same jobs cannot be queued twice', (await api('/sessions/1/apply', 'POST', { jobs: [1, 3] })).s === 400);
-  const end = Date.now() + 130e3; let st, A, L; do {
+  const end = Date.now() + 200e3; let st, A, L; do {
     await new Promise(r => setTimeout(r, 700)); st = (await api('/state')).j; A = st.sessions.find(s => s.id === a); L = st.sessions.find(s => s.id === l);
     for (const q of st.questions) { console.log('     asked:', q.question); await api(`/questions/${q.id}/answer`, 'POST', { answer: '12', remember: true }); }
   } while ([A, L].some(s => ['queued', 'running'].includes(s.status)) && Date.now() < end);

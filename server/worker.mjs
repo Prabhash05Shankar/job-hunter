@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { DATA, all, get, run, saveDetail } from './db.mjs';
-import { PLATFORMS, C, BROWSER_TOOLS, ACT_TOOLS, APPLY_RESULTS, cleanItem, REPORT_TOOLS, R, cleanJob, nextRun, questionKey, asksSecret, ownerOf } from './logic.mjs';
+import { PLATFORMS, C, BROWSER_TOOLS, ACT_TOOLS, APPLY_RESULTS, openSite, cleanItem, REPORT_TOOLS, R, cleanJob, personUrl, fillMessage, nextRun, questionKey, asksSecret, ownerOf } from './logic.mjs';
 
 const CLAUDE = process.env.JH_CLAUDE || path.join(os.homedir(), '.local', 'bin', 'claude.exe');
-const MAX = Number(process.env.JH_MAX || 2), TIME_LIMIT = 30 * 60e3, WAIT = Number(process.env.JH_WAIT || 5 * 60e3);
+const MAX = Number(process.env.JH_MAX || 2), TIME_LIMIT = 30 * 60e3, WAIT = Number(process.env.JH_WAIT || 5 * 60e3), APPLY_WAIT = Number(process.env.JH_WAIT || 2 * 60e3);
 const live = new Map(); // session id -> { child, state }
 export const guards = new Map(); // secret key -> state
 export const platforms = { ...PLATFORMS };
@@ -17,15 +17,18 @@ export const setAdminBase = b => { adminBase = b; };
 const event = (id, kind, text) => run('INSERT INTO events(session_id,at,kind,text) VALUES(?,?,?,?)', id, Date.now(), kind, text);
 const step = (id, text) => { run('UPDATE sessions SET step=? WHERE id=?', text, id); event(id, 'step', text); };
 
-function launch(prompt, key, allowed) {
+// Lets a session read only its own copy of the resume, so it can be uploaded.
+const readRule = dir => `Read(//${dir.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, d) => d.toLowerCase()).replace(/^\//, '')}/**)`;
+function launch(prompt, key, allowed, dir) {
   const cwd = path.join(DATA, 'work'); mkdirSync(cwd, { recursive: true });
   const settings = path.join(DATA, 'worker-settings.json');
   const hook = [{ hooks: [{ type: 'command', command: `"${process.execPath.replaceAll('\\', '/')}" "${path.join(import.meta.dirname, 'hook.mjs').replaceAll('\\', '/')}"`, timeout: 15 }] }];
   writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: hook, PostToolUse: hook } }));
-  const args = ['-p', '--chrome', '--verbose', '--output-format', 'stream-json', '--tools', 'ToolSearch', '--strict-mcp-config', '--setting-sources', 'project',
+  const args = ['-p', '--chrome', '--verbose', '--output-format', 'stream-json', '--tools', dir ? 'ToolSearch,Read' : 'ToolSearch', '--strict-mcp-config', '--setting-sources', 'project',
     '--settings', settings, '--permission-mode', 'dontAsk', '--disable-slash-commands', '--no-session-persistence', '--model', process.env.JH_MODEL || 'sonnet',
     '--mcp-config', JSON.stringify({ mcpServers: { jobhunter: { type: 'http', url: `${adminBase}/mcp/${key}` } } }),
-    '--allowedTools', ['ToolSearch', ...REPORT_TOOLS.map(t => R + t.name), ...allowed.map(t => C + t)].join(','), '--disallowedTools', ['switch_browser', 'browser_batch', 'javascript_tool', 'file_upload', ...ACT_TOOLS].filter(t => !allowed.includes(t)).map(t => C + t).join(',')];
+    '--allowedTools', ['ToolSearch', ...REPORT_TOOLS.map(t => R + t.name), ...allowed.map(t => C + t), ...(dir ? [readRule(dir)] : [])].join(','), '--disallowedTools', ['switch_browser', 'browser_batch', 'javascript_tool', ...ACT_TOOLS].filter(t => !allowed.includes(t)).map(t => C + t).join(',')];
+  if (dir) { mkdirSync(dir, { recursive: true }); args.push('--add-dir', dir); }
   const child = spawn(CLAUDE, args, { cwd, windowsHide: true, env: { ...process.env, JH_GUARD: `${adminBase}/guard/${key}` } });
   child.stdin.on('error', () => {}); child.stdin.end(prompt);
   return child;
@@ -37,7 +40,15 @@ function lines(stream, fn) {
 const kill = child => { if (child.exitCode === null && child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); };
 
 const TASKS = {
-  search: (cfg, st, known) => ({ role: 'one read-only job search in Chrome. You can open and read pages only; you do not log in, apply or message anyone', steps: `4. Search ${st.platform.name} for "${cfg.domain}"${cfg.location ? ` in ${cfg.location}` : ''}${cfg.modes.length ? `, work mode: ${cfg.modes.join(' or ')}` : ''}, newest first, by opening search URLs. Open individual jobs only when needed to judge fit. Open pages one at a time.
+  followup: (cfg, st) => ({ role: 'a session that sends one approved message to each person who accepted the user\'s connection request. You message nobody else', steps: `4. Open ${st.platform.reach.connections}. It lists the newest connections first. For each person under <waiting> below who appears there, call report_connected with their link. Check the first 40 or so; the others are simply still waiting.
+5. Call next_contact. Open the url, click Message on that profile, and check the conversation belongs to that person. If the user already asked them about this job, report_message already_talking.
+6. Attach the resume with file_upload, using exactly this path: ${st.resumeFile}. Do not click the attach button. Type the message exactly as given, change nothing, and send it once. When it shows in the conversation, report_message sent. If messaging or attaching is not possible, send nothing and report not_possible with the reason.
+7. Repeat from step 5 until there are no more. Never reply to anything people wrote. If a CAPTCHA, block, limit or warning appears, call report_needs_user and stop. Otherwise close your tab and call report_done with count = messages sent.
+
+<waiting>
+${waiting(cfg).map(c => `${c.name} | ${c.url}`).join('\n') || 'none'}
+</waiting>` }),
+  search: (cfg, st, known) => ({ role: 'one read-only job search in Chrome. You can open and read pages only; you do not log in, apply or message anyone', steps: `4. Search ${st.platform.name} for "${cfg.domain}"${cfg.location ? ` in ${cfg.location}` : ''}${cfg.modes.length ? `, work mode: ${cfg.modes.join(' or ')}` : ''}, newest first, by opening search URLs.${st.platform.search ? ' ' + st.platform.search : ''} Open individual jobs only when needed to judge fit. Open pages one at a time.
 5. Call report_job for each relevant opening as soon as you have judged it, up to ${cfg.max_jobs}. Copy the url from the page. Score it against the resume. Set hr_email only if an address is printed in the post; never guess.
 6. If a CAPTCHA, block or warning appears at any point, call report_needs_user and stop. Otherwise close your tab and call report_done.
 
@@ -47,12 +58,22 @@ Already known, skip these: ${known.length ? known.join(' ') : 'none'}` }),
 6. Skip a section that cannot be read and say so in the summary. If a CAPTCHA, block or warning appears, call report_needs_user and stop. Otherwise close your tab and call report_done.` }),
   apply: (cfg, st) => ({ role: `a job application session in Chrome. The user has approved each job that next_job gives you, and only those`, steps: `4. Call next_job. Open its url and read the page.
    - Already applied: report_application already_applied. No longer open: closed.
-   - Applying is only possible on the company's own site: report external. Do not click that button.
-   - Otherwise click the Apply button of this job only.
+   - Applying is only possible on the company's own site: click that button once, find the tab it opened with tabs_context_mcp, and call open_company_site with its exact address. Then apply there, following the company site rules below.
+   - Otherwise click the Apply button of this job only.${st.platform.applyHint ? ' ' + st.platform.applyHint : ''}
+   - The page has no way to apply at all: report external and say so.
 5. Answer any questions the site asks truthfully from the resume and saved details; use ask_user for anything missing, and as a confirm before agreeing to anything unusual such as a bond, a fee or relocation. Never invent or exaggerate an answer. Keep the form open while waiting.
 6. Check that the page confirms the application, then report_application applied with the exact confirmation text. If it is not confirmed, report failed with the reason. Never submit the same job twice.
-7. Repeat from step 4 until next_job says there are no more, then close your tab and call report_done.
-Do not change the user's profile or resume, follow companies, message anyone, pay, register anywhere or apply to suggested jobs. If a CAPTCHA, block, daily limit or warning appears, call report_needs_user and stop.` }),
+7. Close any company site tab, then repeat from step 4 until next_job says there are no more. Then close your tab and call report_done.
+
+Company site rules:
+- Find this same job there. If it is not listed, report closed.
+- Fill the form from the resume, saved details and answers. Leave optional questions empty when you do not know them. Leave optional questions about gender, religion, caste, health or disability empty.
+- Upload the resume with file_upload, using exactly this path: ${st.resumeFile || '(no file available: report external if a file is required)'}. Do not click the file button.
+- ${cfg.consent ? 'You may tick consent boxes that are required to submit this application, such as privacy policy and data processing. Leave marketing and newsletter boxes unticked.' : 'Before ticking a required consent or terms box, ask_user with kind confirm, naming the company and what it says.'}
+- Never create an account, sign in, use "Continue with Google", enter a password or code, solve a CAPTCHA, take a test, record video, pay, or give ID or bank numbers. If the site requires any of these, report external and say exactly what the user must do.
+- If the site looks fake, asks for money or is unrelated to the job, leave it and report external with a warning.
+If report_application asks you to connect with people, do exactly that and nothing more. Otherwise contact nobody.
+Do not change the user's profile or resume, follow companies, message anyone, pay, register anywhere or apply to suggested jobs. If a CAPTCHA, block, daily limit or warning appears on ${st.platform.name} itself, call report_needs_user and stop.\nThe user is often away. If wait_for_answer says a job was set aside, close its form and go on with next_job.` }),
 };
 function prompt(cfg, state, known, answers) {
   const details = all('SELECT question,answer FROM details WHERE owner=? ORDER BY id', ownerOf(cfg.resume)), task = TASKS[state.kind](cfg, state, known);
@@ -80,6 +101,18 @@ ${(cfg.resume || 'not needed').slice(0, 15000)}
 </resume>`;
 }
 
+// Outreach is off until the user turns it on for that account.
+const outreach = c => get('SELECT * FROM outreach WHERE platform=? AND email=? AND enabled=1', c.platform, c.email);
+const DAY = 24 * 3600e3, waiting = c => all("SELECT name,url FROM contacts WHERE platform=? AND email=? AND status='invited' ORDER BY id DESC LIMIT 60", c.platform, c.email);
+const invitesLeft = c => { const o = outreach(c); return !o || o.blocked_until > Date.now() ? 0 : o.daily - get("SELECT count(*) n FROM contacts WHERE platform=? AND email=? AND created>? AND status NOT IN ('failed','known')", c.platform, c.email, Date.now() - DAY).n; };
+const messagesLeft = c => { const o = outreach(c); return o ? o.daily - get('SELECT count(*) n FROM contacts WHERE platform=? AND email=? AND messaged_at>?', c.platform, c.email, Date.now() - DAY).n : 0; };
+export function createFollowup(platform, email, trigger) {
+  const c = { platform, email }; if (!platforms[platform]?.reach || !outreach(c)) return null;
+  const last = get("SELECT c.browser_id, r.text resume FROM contacts c JOIN resumes r ON r.id=c.resume_id WHERE c.platform=? AND c.email=? AND c.status IN ('invited','connected') ORDER BY c.id DESC LIMIT 1", platform, email);
+  if (!last || get("SELECT 1 FROM sessions WHERE kind='followup' AND status IN ('queued','running','needs_you') AND json_extract(config,'$.platform')=? AND json_extract(config,'$.email')=?", platform, email)) return null;
+  run('UPDATE outreach SET checked=? WHERE platform=? AND email=?', Date.now(), platform, email);
+  const id = insertSession('followup', null, `Ask for referrals · ${platforms[platform].name}`, { ...c, ...last }, trigger); pump(); return id;
+}
 function insertSession(kind, searchId, title, cfg, trigger) {
   return Number(run('INSERT INTO sessions(kind,search_id,title,config,status,step,trigger,created) VALUES(?,?,?,?,?,?,?,?)', kind, searchId, title, JSON.stringify(cfg), 'queued', 'Waiting to start', trigger, Date.now()).lastInsertRowid);
 }
@@ -90,12 +123,13 @@ export function createSession(searchId, trigger) {
   const id = insertSession('search', searchId, `${s.domain} · ${platforms[s.platform]?.name || s.platform}`, cfg, trigger);
   pump(); return id;
 }
-const CAN_APPLY = "hidden=0 AND apply_status IN ('','failed','check')";
-export function createApply(sourceId, jobIds, trigger) {
+const CAN_APPLY = "hidden=0 AND apply_status IN ('','failed','check','external','waiting')";
+export function createApply(sourceId, jobIds, trigger, answers = []) {
   const src = get('SELECT * FROM sessions WHERE id=?', sourceId) || bad(404, 'Session not found'), cfg = JSON.parse(src.config);
   if (!platforms[cfg.platform]?.apply) bad(400, 'Applying on this platform is not available yet');
   const ids = [...new Set(jobIds.map(Number))].slice(0, 50).filter(i => get(`SELECT 1 FROM jobs WHERE id=? AND (session_id=? OR apply_session=?) AND ${CAN_APPLY}`, i, sourceId, sourceId));
   if (!ids.length) bad(400, 'Choose at least one job that has not been applied to');
+  cfg.answers = [...(cfg.answers || []), ...answers].slice(-30);
   const id = insertSession('apply', src.search_id, `Apply to ${ids.length} job${ids.length > 1 ? 's' : ''} · ${platforms[cfg.platform].name}`, cfg, trigger);
   for (const i of ids) run("UPDATE jobs SET apply_status='queued', apply_note='', apply_session=? WHERE id=?", id, i);
   pump(); return id;
@@ -105,11 +139,15 @@ export function createLookup({ platform, email, browser_id }, trigger) {
 }
 // A job cut off in the middle may or may not have been sent, so it is never retried by itself.
 function settleJobs(id, paused) {
+  run("UPDATE contacts SET status='check', note='Interrupted. Check on the site whether it was sent.' WHERE (session_id=? AND status='inviting') OR (message_session=? AND status='messaging')", id, id);
   run("UPDATE jobs SET apply_status='check', apply_note='Interrupted while applying. Check on the site whether it was sent.' WHERE apply_session=? AND apply_status='applying'", id);
   if (!paused) run("UPDATE jobs SET apply_status='' WHERE apply_session=? AND apply_status='queued'", id);
 }
 export function deleteSession(id) {
+  run("UPDATE jobs SET apply_status='' WHERE (session_id=? OR apply_session=?) AND apply_status='waiting'", id, id);
   run("UPDATE jobs SET session_id=NULL WHERE session_id=? AND apply_status<>''", id); // remembered so they are never applied to twice
+  // Session numbers can be reused, so nothing old may point at this one.
+  run('UPDATE jobs SET apply_session=NULL WHERE apply_session=?', id); run('UPDATE contacts SET session_id=NULL WHERE session_id=?', id); run('UPDATE contacts SET message_session=NULL WHERE message_session=?', id);
   run('DELETE FROM sessions WHERE id=?', id);
 }
 const closeQuestions = id => run("UPDATE questions SET status='closed' WHERE session_id=? AND status='open'", id);
@@ -126,11 +164,12 @@ export function stopSession(id) {
 }
 export function stopAll() { for (const [id] of live) stopSession(id); }
 
+const acts = kind => kind === 'apply' || kind === 'followup';
 export function pump() {
   while (live.size < MAX) {
     const account = x => { const c = JSON.parse(x.config); return c.platform + ' ' + c.email; };
-    const applying = [...live.values()].filter(l => l.state.kind === 'apply').map(l => l.account); // one application run per account at a time
-    const s = all("SELECT * FROM sessions WHERE status='queued' ORDER BY created, id").find(x => !live.has(x.id) && !(x.kind === 'apply' && applying.includes(account(x))));
+    const applying = [...live.values()].filter(l => acts(l.state.kind)).map(l => l.account); // one application run per account at a time
+    const s = all("SELECT * FROM sessions WHERE status='queued' ORDER BY created, id").find(x => !live.has(x.id) && !(acts(x.kind) && applying.includes(account(x))));
     if (!s) return;
     start(s);
   }
@@ -139,10 +178,17 @@ function start(s) {
   const cfg = JSON.parse(s.config), key = randomBytes(24).toString('hex'), check = randomBytes(16).toString('hex');
   const platform = platforms[cfg.platform];
   if (!platform) { run("UPDATE sessions SET status='failed', step='Platform not available', ended=? WHERE id=?", Date.now(), s.id); return; }
-  const state = { kind: s.kind, tabs: {}, job: null, sessionId: s.id, browserId: cfg.browser_id, platform, check, checkUrl: `${adminBase}/check/${check}`, selected: false, verified: false, account: false };
+  const state = { kind: s.kind, tabs: {}, job: null, reach: null, person: null, site: null, hops: 0, resumeFile: null, sessionId: s.id, browserId: cfg.browser_id, platform, check, checkUrl: `${adminBase}/check/${check}`, selected: false, verified: false, account: false };
   guards.set(key, state);
   run("UPDATE sessions SET status='running', started=? WHERE id=?", Date.now(), s.id); step(s.id, 'Starting Claude');
   const known = all('SELECT url FROM jobs WHERE platform=? ORDER BY id DESC LIMIT 60', cfg.platform).map(r => r.url);
+  cfg.consent = get('SELECT consent n FROM searches WHERE id=?', s.search_id)?.n || 0;
+  const dir = path.join(DATA, 'work', 's' + s.id);
+  if (acts(s.kind)) {
+    const r = get('SELECT name,file FROM resumes WHERE text=? ORDER BY id DESC', cfg.resume), from = r && path.join(DATA, 'resumes', r.file);
+    if (from && existsSync(from)) { mkdirSync(dir, { recursive: true }); state.resumeFile = path.join(dir, (r.name.replace(/\.pdf$/i, '').replace(/[^\w.-]+/g, '_').slice(0, 60) || 'resume') + '.pdf'); copyFileSync(from, state.resumeFile); }
+  }
+  if (s.kind === 'followup' && !state.resumeFile) { guards.delete(key); run("UPDATE sessions SET status='failed', step='The resume file for these messages was not found. Add it in Setup.', ended=? WHERE id=?", Date.now(), s.id); return; }
   let done = '', err = '', result = null, child = null, saved = 0;
   const finish = (status, text) => { if (run("UPDATE sessions SET status=?, step=?, ended=? WHERE id=? AND status='running'", status, text, Date.now(), s.id).changes) { event(s.id, status, text); if (status !== 'needs_you') closeQuestions(s.id); settleJobs(s.id, status === 'needs_you'); } };
   const needs = text => { finish('needs_you', text); setTimeout(() => kill(child), 300); return { text: 'Session paused. Stop now.' }; };
@@ -152,13 +198,21 @@ function start(s) {
     run('INSERT INTO questions(session_id,kind,question,why,options,data,created) VALUES(?,?,?,?,?,?,?)', s.id, kind, question, why, JSON.stringify(options), data && JSON.stringify(data), Date.now());
     step(s.id, 'Waiting for your answer: ' + question); return { text: 'Asked on the phone. Now call wait_for_answer.' };
   };
+  // Nobody answered: keep the question, set this job aside and go on. Answering later applies to it.
+  const hold = q => {
+    const j = state.job, jobs = [...new Set([...(JSON.parse(q.data || '{}').jobs || []), j.id])];
+    if (!run("UPDATE questions SET status='held', data=? WHERE id=? AND status IN ('open','held')", JSON.stringify({ jobs }), q.id).changes) return { text: 'Answer: ' + get('SELECT answer FROM questions WHERE id=?', q.id).answer };
+    run("UPDATE jobs SET apply_status='waiting', apply_note=? WHERE id=?", 'Needs your answer: ' + q.question, j.id); state.job = null; state.site = null; state.hops = 0; saved++;
+    event(s.id, 'job', `Set aside until you answer: ${j.title} · ${j.company}`); return { text: 'The user is away. This job was set aside and will be applied to after they answer. Do not submit it. Close its form and call next_job.' };
+  };
   const wait = async () => {
     const q = get('SELECT * FROM questions WHERE session_id=? ORDER BY id DESC LIMIT 1', s.id); if (!q) return { error: true, text: 'No question was asked.' };
     for (const end = Date.now() + 40e3; Date.now() < end; await new Promise(r => setTimeout(r, 500))) {
       const now = get('SELECT status,answer FROM questions WHERE id=?', q.id);
       if (now?.status === 'answered') { step(s.id, 'Answer received'); return { text: q.kind === 'account' ? 'The user confirmed this account. Continue.' : 'Answer: ' + now.answer }; }
       if (now?.status !== 'open' || get('SELECT status FROM sessions WHERE id=?', s.id)?.status !== 'running') return { error: true, text: 'This session has ended. Stop now.' };
-      if (Date.now() - q.created > WAIT) { if (state.job) run("UPDATE jobs SET apply_status='queued' WHERE id=? AND apply_status='applying'", state.job.id); return needs('Waiting for your answer: ' + q.question); } // the form was not sent yet, so the job goes back in line
+      if (state.job && q.kind !== 'account' && Date.now() - q.created > APPLY_WAIT) return hold(q);
+      if (Date.now() - q.created > WAIT) { return needs('Waiting for your answer: ' + q.question); }
     }
     return { text: 'Still waiting. Call wait_for_answer again.' };
   };
@@ -178,23 +232,65 @@ function start(s) {
       const q = text(a.question, 200); if (!q) return { error: true, text: 'Write a question.' };
       if (asksSecret(q)) return { error: true, text: 'Never ask for passwords, codes or ID and bank numbers. Use report_needs_user if the user must enter one on the PC.' };
       const known = a.kind !== 'confirm' && get('SELECT answer FROM details WHERE owner=? AND key=?', ownerOf(cfg.resume), questionKey(q)); if (known) return { text: 'Already saved. Answer: ' + known.answer };
+      const held = state.job && get("SELECT * FROM questions WHERE session_id=? AND status='held' AND question=?", s.id, q); if (held) return hold(held);
       return ask(a.kind === 'confirm' ? 'confirm' : 'detail', q, text(a.why, 200), (Array.isArray(a.options) ? a.options : a.kind === 'confirm' ? ['Yes', 'No'] : []).slice(0, 5).map(o => text(o, 80)).filter(Boolean));
     }
     if (!state.account) return { error: true, text: 'Call report_account first.' };
     if (tool === 'next_job' && s.kind === 'apply') {
+      if (state.person) return { error: true, text: 'Call report_invite for this person first.' }; state.reach = null;
       if (state.job) return { error: true, text: 'Call report_application for the current job first.' };
       const j = get("SELECT id,title,company,url FROM jobs WHERE apply_session=? AND apply_status='queued' ORDER BY score DESC, id LIMIT 1", s.id);
       if (!j) return { text: 'No more jobs. Close your tab and call report_done.' };
       run("UPDATE jobs SET apply_status='applying' WHERE id=?", j.id); state.job = j; step(s.id, `Applying: ${j.title} · ${j.company}`);
       return { text: JSON.stringify({ title: j.title, company: j.company, url: j.url }) };
     }
+    if (tool === 'open_company_site' && s.kind === 'apply') {
+      if (!state.job) return { error: true, text: 'Call next_job first.' };
+      const problem = openSite(state, text(a.url, 3000)); if (problem) return { error: true, text: problem };
+      step(s.id, `On the company site (${state.site}): ${state.job.title}`); return { text: `You may now work on ${state.site} for this job only.` };
+    }
     if (tool === 'report_application' && s.kind === 'apply') {
       const j = state.job, note = text(a.note, 300); if (!j) return { error: true, text: 'Call next_job first.' };
       if (!APPLY_RESULTS.includes(a.result) || !note) return { error: true, text: 'Give a valid result and a note.' };
       const ok = a.result === 'applied' || a.result === 'already_applied', status = ok ? 'applied' : a.result;
-      run('UPDATE jobs SET apply_status=?, apply_note=?, applied_at=? WHERE id=?', status, note, ok ? Date.now() : null, j.id); state.job = null; saved++;
-      event(s.id, 'job', `${{ applied: 'Applied', external: 'Company site only', closed: 'Closed', failed: 'Not applied' }[status]}: ${j.title} · ${j.company}`);
+      run('UPDATE jobs SET apply_status=?, apply_note=?, applied_at=? WHERE id=?', status, note, ok ? Date.now() : null, j.id); state.job = null; state.site = null; state.hops = 0; saved++; state.reach = null;
+      event(s.id, 'job', `${{ applied: 'Applied', external: 'You need to finish on the company site', closed: 'Closed', failed: 'Not applied' }[status]}: ${j.title} · ${j.company}`);
+      if (status === 'external' && platform.reach && j.company && invitesLeft(cfg) > 0 && !get('SELECT 1 FROM contacts WHERE platform=? AND email=? AND job_id=?', cfg.platform, cfg.email, j.id)) {
+        state.reach = { job: j, roles: [] };
+        return { text: `Recorded. The user could not apply here, so connect with up to two people who work at ${j.company} now: one in HR or recruiting (prefer the person who posted the job), and one team lead or manager of the team this job is in. Find them by opening ${platform.reach.find}<company and role words, URL-encoded> and reading the results; do not click in the results. For each: check that they work there now, call add_contact, open their profile, click Connect (it may be under More) and send it without a note, then call report_invite. If nobody clearly fits, skip that role. Then call next_job.` };
+      }
       return { text: 'Recorded. Call next_job.' };
+    }
+    if (tool === 'add_contact' && s.kind === 'apply') {
+      const r = state.reach, url = personUrl(text(a.url, 500), platform), name = text(a.name, 80);
+      if (!r) return { error: true, text: 'Not asked for now.' }; if (state.person) return { error: true, text: 'Call report_invite for the current person first.' };
+      if (!url || !name || !['hr', 'manager'].includes(a.role)) return { error: true, text: 'Give the name, the role and the exact profile link.' };
+      if (r.roles.includes(a.role)) return { error: true, text: 'This role is already covered. Call next_job when both are done.' };
+      if (invitesLeft(cfg) < 1) { state.reach = null; return { error: true, text: 'The daily limit is reached. Call next_job.' }; }
+      if (get('SELECT 1 FROM contacts WHERE platform=? AND email=? AND url=?', cfg.platform, cfg.email, url)) return { error: true, text: 'This person was already contacted. Choose someone else or skip.' };
+      const resume = get('SELECT id FROM resumes WHERE text=? ORDER BY id DESC', cfg.resume);
+      const id = Number(run("INSERT INTO contacts(platform,email,url,name,role,title,company,job_id,job_title,resume_id,browser_id,status,session_id,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,'inviting',?,?)", cfg.platform, cfg.email, url, name, a.role, text(a.title, 120), r.job.company, r.job.id, r.job.title, resume?.id ?? null, cfg.browser_id, s.id, Date.now()).lastInsertRowid);
+      r.roles.push(a.role); state.person = { id, url, name }; step(s.id, `Connecting with ${name} (${a.role === 'hr' ? 'HR' : 'manager'}, ${r.job.company})`); return { text: `Open ${url} and connect with this person only. Then call report_invite.` };
+    }
+    if (tool === 'report_invite' && s.kind === 'apply') {
+      const c = state.person, to = { invited: 'invited', already_pending: 'invited', already_connected: 'known', not_possible: 'failed', limit: 'failed' }[a.result]; if (!c || !to) return { error: true, text: 'Call add_contact first and give a valid result.' };
+      run('UPDATE contacts SET status=?, note=? WHERE id=?', to, text(a.note, 300), c.id); state.person = null; event(s.id, 'job', `${{ invited: 'Connection request sent', known: 'Already connected', failed: 'Could not connect' }[to]}: ${c.name}`);
+      if (a.result === 'limit') { run('UPDATE outreach SET blocked_until=? WHERE platform=? AND email=?', Date.now() + 7 * DAY, cfg.platform, cfg.email); state.reach = null; return { text: 'Recorded. Send no more requests. Call next_job.' }; }
+      return { text: state.reach.roles.length < 2 ? 'Recorded. Do the other role if someone fits, then call next_job.' : 'Recorded. Call next_job.' };
+    }
+    if (tool === 'report_connected' && s.kind === 'followup') {
+      const c = get("SELECT id,name FROM contacts WHERE platform=? AND email=? AND url=? AND status='invited'", cfg.platform, cfg.email, personUrl(text(a.url, 500), platform) || ''); if (!c) return { error: true, text: 'Not one of the waiting people. Ignore them.' };
+      run("UPDATE contacts SET status='connected' WHERE id=?", c.id); event(s.id, 'job', `Accepted your request: ${c.name}`); return { text: 'Recorded.' };
+    }
+    if (tool === 'next_contact' && s.kind === 'followup') {
+      if (state.person) return { error: true, text: 'Call report_message for the current person first.' };
+      const c = messagesLeft(cfg) > 0 && get("SELECT * FROM contacts WHERE platform=? AND email=? AND status='connected' ORDER BY id LIMIT 1", cfg.platform, cfg.email); if (!c) return { text: 'No more people for now. Close your tab and call report_done.' };
+      run("UPDATE contacts SET status='messaging', message_session=?, messaged_at=? WHERE id=?", s.id, Date.now(), c.id); state.person = { id: c.id, url: c.url, name: c.name }; step(s.id, `Messaging ${c.name} (${c.company})`);
+      return { text: JSON.stringify({ name: c.name, url: c.url, message: fillMessage(outreach(cfg).message, c) }) };
+    }
+    if (tool === 'report_message' && s.kind === 'followup') {
+      const c = state.person, to = { sent: 'messaged', already_talking: 'known', not_possible: 'failed' }[a.result]; if (!c || !to) return { error: true, text: 'Call next_contact first and give a valid result.' };
+      run('UPDATE contacts SET status=?, note=? WHERE id=?', to, text(a.note, 300), c.id); state.person = null; if (to === 'messaged') saved++; event(s.id, 'job', `${{ messaged: 'Asked for a referral', known: 'Already talking', failed: 'Could not message' }[to]}: ${c.name}`); return { text: 'Recorded. Call next_contact.' };
     }
     if (tool === 'report_item' && s.kind === 'lookup') {
       const i = cleanItem(a, platform); if (!i) return { error: true, text: 'Not saved: it needs text.' };
@@ -210,26 +306,32 @@ function start(s) {
       return { text: isNew ? 'Saved' : 'Already known' };
     }
     if (tool === 'report_done') {
+      if (state.person) return { error: true, text: 'Report the result for the current person first.' };
       if (s.kind === 'apply') { if (state.job || get("SELECT 1 FROM jobs WHERE apply_session=? AND apply_status='queued'", s.id)) return { error: true, text: 'Some jobs are not finished. Call report_application or next_job.' }; }
       else if (Number(a.count) > saved) return { error: true, text: `Only ${saved} were saved. Report the rest, then call report_done.` };
       done = text(a.summary) || 'Finished'; return { text: 'Finished. Stop now.' };
     }
     return { error: true, text: 'Unknown tool' };
   };
-  child = launch(prompt(cfg, state, known, all("SELECT question,answer FROM questions WHERE session_id=? AND status='answered' AND kind<>'account' ORDER BY id", s.id)), key, s.kind === 'apply' ? [...BROWSER_TOOLS, ...ACT_TOOLS] : BROWSER_TOOLS);
+  child = launch(prompt(cfg, state, known, all("SELECT question,answer FROM questions WHERE session_id=? AND status='answered' AND kind<>'account' ORDER BY id", s.id).concat(cfg.answers || [])), key, acts(s.kind) ? [...BROWSER_TOOLS, ...ACT_TOOLS] : BROWSER_TOOLS, acts(s.kind) ? dir : null);
   live.set(s.id, { child, state, account: cfg.platform + ' ' + cfg.email });
   const limit = TIME_LIMIT * (s.kind === 'apply' ? 3 : 1), timer = setTimeout(() => { finish('failed', `Stopped after ${limit / 60e3} minutes`); kill(child); }, limit);
-  lines(child.stdout, m => { if (m.type === 'result') result = m; });
+  lines(child.stdout, m => {
+    if (m.type === 'result') result = m;
+    // Why an action was refused or failed, kept on this PC only.
+    if (m.type === 'user' && Array.isArray(m.message?.content)) for (const c of m.message.content) if (c.is_error) try { appendFileSync(path.join(DATA, 'refused.log'), `${new Date().toISOString()} [${s.id}] ${(typeof c.content === 'string' ? c.content : JSON.stringify(c.content)).slice(0, 600)}\n`); } catch {}
+  });
   child.stderr.on('data', d => { err = (err + d).slice(-500); });
   let closed = false;
   const close = () => {
     if (closed) return; closed = true;
-    clearTimeout(timer); guards.delete(key); live.delete(s.id);
+    clearTimeout(timer); guards.delete(key); live.delete(s.id); try { rmSync(dir, { recursive: true, force: true }); } catch {}
     if (done && state.account) {
       finish('done', done);
+      if (s.kind === 'lookup' && get('SELECT status FROM sessions WHERE id=?', s.id)?.status === 'done') try { createFollowup(cfg.platform, cfg.email, 'auto'); } catch (e) { console.error(e); }
       const min = get('SELECT auto_apply n FROM searches WHERE id=?', s.search_id)?.n ?? cfg.auto_apply; // the current setting, even if changed during the run
       if (s.kind === 'search' && min > 0 && get('SELECT status FROM sessions WHERE id=?', s.id)?.status === 'done') {
-        const ids = all(`SELECT id FROM jobs WHERE session_id=? AND score>=? AND ${CAN_APPLY} ORDER BY score DESC`, s.id, min).map(j => j.id);
+        const ids = all(`SELECT id FROM jobs WHERE session_id=? AND score>=? AND hidden=0 AND apply_status='' ORDER BY score DESC`, s.id, min).map(j => j.id);
         if (ids.length && platform.apply) try { createApply(s.id, ids, 'auto'); } catch (e) { console.error(e); }
       }
     }
@@ -261,7 +363,7 @@ export function refreshBrowsers() {
   });
 }
 export function answerQuestion(id, answer, remember) {
-  const q = get("SELECT * FROM questions WHERE id=? AND status='open'", id); if (!q) return false;
+  const q = get("SELECT * FROM questions WHERE id=? AND status IN ('open','held')", id); if (!q) return false;
   run("UPDATE questions SET status='answered', answer=?, answered=? WHERE id=?", answer, Date.now(), id);
   event(q.session_id, 'answer', `${q.question} You: ${answer}`);
   if (q.kind === 'account') {
@@ -277,13 +379,17 @@ export function answerQuestion(id, answer, remember) {
     const owner = ownerOf(JSON.parse(get('SELECT config FROM sessions WHERE id=?', q.session_id).config || '{}').resume);
     if (owner) saveDetail(owner, q.question, questionKey(q.question), answer);
   }
+  if (q.status === 'held') { createApply(q.session_id, JSON.parse(q.data).jobs, 'auto', [{ question: q.question, answer }]); return true; }
   if (get('SELECT status FROM sessions WHERE id=?', q.session_id).status === 'needs_you') resumeSession(q.session_id); // it had paused while waiting
   return true;
 }
 export function tick(now = Date.now()) {
+  dailyFollowups(now);
   for (const s of all('SELECT * FROM searches WHERE next_run IS NOT NULL AND next_run<=?', now)) {
     run('UPDATE searches SET next_run=? WHERE id=?', nextRun(s.sched_kind, s.sched_value, now), s.id);
     if (!get("SELECT 1 FROM sessions WHERE search_id=? AND kind='search' AND status IN ('queued','running')", s.id)) createSession(s.id, 'schedule');
   }
 }
+// Once a day: did anyone accept? Then ask for the referral.
+function dailyFollowups(now) { for (const o of all("SELECT platform,email FROM outreach o WHERE enabled=1 AND checked<? AND EXISTS(SELECT 1 FROM contacts c WHERE c.platform=o.platform AND c.email=o.email AND c.status IN ('invited','connected') AND c.created<?)", now - DAY, now - DAY / 2)) createFollowup(o.platform, o.email, 'schedule'); }
 export function recover() { for (const s of all("SELECT id FROM sessions WHERE status='running'")) settleJobs(s.id); run("UPDATE questions SET status='closed' WHERE status='open' AND session_id IN (SELECT id FROM sessions WHERE status='running')"); run("UPDATE sessions SET status='failed', step='The PC server restarted during this session', ended=? WHERE status='running'", Date.now()); }

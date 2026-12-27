@@ -56,7 +56,8 @@ Stop ends only that session's worker. Results are kept. An application interrupt
 
 Order: resume, then saved details ("My details"), then a question on the phone. Nothing is guessed.
 
-- The session waits 5 minutes, then pauses and frees its slot. Answering later restarts it with the answer.
+- Applying: after 2 minutes the job is set aside, the session goes on with the next job, and answering later starts a new session for that job.
+- Other questions: the session waits 5 minutes, then pauses and frees its slot. Answering later restarts it with the answer.
 - Saved answers belong to the email in the resume. A new resume with the same email reuses them; one with a different email does not, and is asked again. A resume without an email has its own answers.
 - Answers can be remembered for next time. Confirmations are never remembered.
 - A different signed-in account is a yes/no question, for that session only.
@@ -70,8 +71,17 @@ A saved search can repeat every N hours or daily at a set time. A run is skipped
 
 - The user ticks jobs, or sets a saved search to apply automatically from a chosen match score (on for new searches since 2026-12-27, at the user's request).
 - The server hands Claude one approved job at a time and lets it open only that job. Clicking and typing work only in a tab that is on the platform.
-- Results: applied (with the site's confirmation text), company site only, closed, not applied, check on the site. An interrupted job is never retried by itself.
+- Company sites: Claude clicks the job's own button, then may work only on the site that opened. It uploads only the resume. It never signs in, creates accounts or solves CAPTCHAs; those jobs are left for the user with the reason.
+- Results: applied (with the site's confirmation text), finish on company site, waiting for an answer, closed, not applied, check on the site. An interrupted job is never retried by itself.
 - Applied jobs are remembered even if their session is deleted. One applying session per account at a time.
+
+## LinkedIn outreach
+
+- Runs only for a job reported as `external` (no way to apply on the site or company site), and only after the user turned it on for that account.
+- Up to two people per job: one HR, one team lead or manager. Connection requests have no note.
+- `add_contact` reserves the person first. The guard then allows clicks only on that person's page. Daily limit counted by the server. If LinkedIn says its limit is reached, requests stop for 7 days.
+- A `followup` session starts after a LinkedIn lookup, and once a day while someone is waiting. It messages only people the app invited and who accepted, once each. The server fills in the user's template, so page text cannot change the message.
+- People who were already connections are listed but not messaged. An interrupted request or message is marked "Check on the site" and never retried.
 
 ## Lookup
 

@@ -14,11 +14,12 @@ Job Hunter looks for jobs for you and applies to them. You control it from your 
 
 | Feature | Naukri | LinkedIn | Indeed |
 |---|---|---|---|
-| Search for jobs | Yes | Not yet | Not yet |
-| Apply to jobs | Yes (new, start with one job) | Not yet | Not yet |
+| Search for jobs | Yes | Yes (new) | Not yet |
+| Apply to jobs, on the site or the company's website | Yes | Yes (new, start with a few jobs) | Not yet |
+| Connect with HR and managers, and ask for referrals | No | Yes (new, off until you turn it on) | No |
 | Check notifications, connection requests and messages | Yes (new) | Yes (new) | Not yet |
 
-Not ready yet: applying on company websites, and writing emails to HR.
+Not ready yet: writing emails to HR.
 
 ## Before you start: please read
 
@@ -31,7 +32,7 @@ Not ready yet: applying on company websites, and writing emails to HR.
 - A Windows PC with Google Chrome
 - A phone (this was tried with Android)
 - A paid Claude plan
-- A Naukri account
+- A Naukri or LinkedIn account
 - Your resume as a PDF. It must be a normal PDF, not a photo or scan.
 
 ## Set it up (one time only)
@@ -129,14 +130,19 @@ New searches apply by themselves. A second card named "Apply to ... jobs" appear
 | What it says | What it means |
 |---|---|
 | Applied | Sent. The site's own confirmation is shown below it. |
-| Apply on company site | You need to apply yourself. Tap **Open job**. |
+| Finish on company site | Claude could not finish there, for example because the site needs an account or a CAPTCHA. The card says why. Tap **Open job** to finish it yourself. |
+| Waiting for your answer | Claude set this job aside. Answer the question and it applies by itself. |
 | No longer open | The job has closed. |
 | Not applied | It did not work. The reason is shown. |
 | Check on the site | It was interrupted. Look on Naukri to see if it was sent. |
 
 ### 4. Answer questions
 
-If you see **Claude needs an answer**, tap a choice or type your reply. Keep **Remember for next time** ticked and it will not ask again. If you are away, the session waits and carries on after you answer. The Android app sends you a notification. It can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
+If you see **Claude needs an answer**, tap a choice or type your reply. Keep **Remember for next time** ticked and it will not ask again. If you do not answer within about 2 minutes, Claude sets that job aside and goes on with the others. When you answer, it applies to that job by itself.
+
+Some company forms need you to agree to a privacy policy. Claude asks you each time, unless you set **Required consent boxes on company forms** to **Tick them for me** in the search.
+
+The Android app sends you a notification. It can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
 
 ### 5. Run it by itself (optional)
 
@@ -147,7 +153,21 @@ Edit a saved search to change these:
 
 ### 6. Check your messages
 
-Open **Look up** and choose an account to check. It collects notifications, connection requests, messages and job invites. It only reads. It never replies or accepts anything.
+Open **Look up** and choose an account to check. It collects notifications, connection requests, messages and job invites. Checking only reads. It never replies or accepts anything.
+
+### Ask for referrals on LinkedIn (optional)
+
+Some jobs cannot be applied to, either on LinkedIn or on the company's website. For those, Claude can ask people at the company for help:
+
+1. It sends a connection request to one HR person and one team lead or manager there.
+2. Once a day, and each time you check LinkedIn in **Look up**, it sees who accepted.
+3. It sends each person who accepted **one** message with your resume, asking for a referral and other openings.
+
+This is **off** until you turn it on. Save a LinkedIn search first. Then open **Setup**, find **Connections and referrals**, tap **Edit**, read the message and change it if you like, and choose **On, automatically**.
+
+- Nobody is contacted twice. Claude does not reply to answers; you do that yourself.
+- It sends at most 10 requests and 10 messages a day. You can change this, up to 20. Keep it low: LinkedIn can restrict accounts that send many.
+- **People contacted** in **Look up** shows everyone and what happened.
 
 ## If something goes wrong
 

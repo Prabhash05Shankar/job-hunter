@@ -7,13 +7,14 @@ import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import QRCode from 'qrcode';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { DATA, all, get, run, saveDetail } from './db.mjs';
-import { guard, noteTabs, nextRun, mcp, cleanJob, questionKey, asksSecret, emailIn, ownerOf } from './logic.mjs';
+import { guard, noteTabs, nextRun, mcp, cleanJob, questionKey, asksSecret, emailIn, ownerOf, DEFAULT_MESSAGE } from './logic.mjs';
 import * as W from './worker.mjs';
 
 const PORT = Number(process.env.JH_PORT || 4717), ADMIN = PORT + 1, LAN = process.argv.includes('--lan');
 const adminBase = `http://127.0.0.1:${ADMIN}`;
 W.setAdminBase(adminBase);
-if (process.env.JH_TEST) W.platforms.test = { name: 'Test site', test: true, origin: adminBase, profile: `${adminBase}/mock/profile`, ready: true, apply: true, lookup: true, inbox: `Open ${adminBase}/mock/inbox` };
+if (process.env.JH_TEST) W.platforms.test = { name: 'Test site', test: true, origin: adminBase, profile: `${adminBase}/mock/profile`, ready: true, apply: true, lookup: true, inbox: `Open ${adminBase}/mock/inbox`,
+  reach: { person: /^\/mock\/in\/([^/]+)/, open: /^\/mock\/(people|in)/, act: /^\/mock\/invite/, chat: /^\/mock\/chat/, connections: `${adminBase}/mock/connections`, find: `${adminBase}/mock/people?keywords=` } };
 const hash = t => createHash('sha256').update(t).digest('hex');
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const codes = new Map(); // pairing code -> expiry
@@ -35,7 +36,7 @@ function searchInput(b) {
   const s = (v, n = 120) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
   const o = { domain: s(b.domain), platform: s(b.platform), email: s(b.email), browser_id: s(b.browser_id), resume_id: Number(b.resume_id), location: s(b.location),
     modes: (Array.isArray(b.modes) ? b.modes : []).filter(m => ['remote', 'hybrid', 'on-site'].includes(m)), max_jobs: Math.max(1, Math.min(50, Math.round(Number(b.max_jobs)) || 20)),
-    sched_kind: ['every', 'daily'].includes(b.sched_kind) ? b.sched_kind : 'none', sched_value: s(String(b.sched_value ?? ''), 5), auto_apply: Math.max(0, Math.min(100, Math.round(Number(b.auto_apply)) || 0)) };
+    sched_kind: ['every', 'daily'].includes(b.sched_kind) ? b.sched_kind : 'none', sched_value: s(String(b.sched_value ?? ''), 5), auto_apply: Math.max(0, Math.min(100, Math.round(Number(b.auto_apply)) || 0)), consent: Number(b.consent) === 1 ? 1 : 0 };
   if (!o.domain) fail(400, 'Enter a domain, such as Android Developer');
   if (!W.platforms[o.platform]?.ready) fail(400, 'That platform is not available yet');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(o.email)) fail(400, 'Enter the account email for this platform');
@@ -66,12 +67,14 @@ async function api(req, res) {
   if (!token || !run('UPDATE devices SET last_seen=? WHERE token_hash=?', Date.now(), hash(token)).changes) fail(401, 'This phone is not paired');
 
   if (m === 'GET' && p === '/api/state') return send(res, 200, {
-    pc: os.hostname(), platforms: Object.entries(W.platforms).map(([id, x]) => ({ id, name: x.name, ready: !!x.ready, apply: !!x.apply, lookup: !!x.lookup })),
+    pc: os.hostname(), platforms: Object.entries(W.platforms).map(([id, x]) => ({ id, name: x.name, ready: !!x.ready, apply: !!x.apply, lookup: !!x.lookup, reach: !!x.reach })),
     searches: all('SELECT s.*, r.name resume_name, b.name browser_name FROM searches s LEFT JOIN resumes r ON r.id=s.resume_id LEFT JOIN browsers b ON b.id=s.browser_id ORDER BY s.id DESC').map(s => ({ ...s, modes: JSON.parse(s.modes) })),
-    sessions: all(`SELECT id,kind,search_id,title,status,step,trigger,created,started,ended,CASE kind WHEN 'lookup' THEN (SELECT count(*) FROM items i WHERE i.session_id=sessions.id) WHEN 'apply' THEN (SELECT count(*) FROM jobs j WHERE j.apply_session=sessions.id AND j.apply_status='applied') ELSE (SELECT count(*) FROM jobs j WHERE j.session_id=sessions.id AND j.hidden=0) END jobs FROM sessions ORDER BY id DESC LIMIT 50`),
-    questions: all("SELECT q.id,q.session_id,q.kind,q.question,q.why,q.options,s.title FROM questions q JOIN sessions s ON s.id=q.session_id WHERE q.status='open' ORDER BY q.id").map(q => ({ ...q, options: JSON.parse(q.options) })),
+    sessions: all(`SELECT id,kind,search_id,title,status,step,trigger,created,started,ended,CASE kind WHEN 'followup' THEN (SELECT count(*) FROM contacts c WHERE c.message_session=sessions.id AND c.status='messaged') WHEN 'lookup' THEN (SELECT count(*) FROM items i WHERE i.session_id=sessions.id) WHEN 'apply' THEN (SELECT count(*) FROM jobs j WHERE j.apply_session=sessions.id AND j.apply_status='applied') ELSE (SELECT count(*) FROM jobs j WHERE j.session_id=sessions.id AND j.hidden=0) END jobs FROM sessions ORDER BY id DESC LIMIT 50`),
+    questions: all("SELECT q.id,q.session_id,q.kind,q.question,q.why,q.options,s.title FROM questions q JOIN sessions s ON s.id=q.session_id WHERE q.status IN ('open','held') ORDER BY q.id").map(q => ({ ...q, options: JSON.parse(q.options) })),
     items: all('SELECT * FROM items WHERE hidden=0 ORDER BY id DESC LIMIT 150'), applied: get("SELECT count(*) n FROM jobs WHERE apply_status='applied'").n,
     accounts: all("SELECT platform,email,browser_id FROM searches UNION SELECT json_extract(config,'$.platform'),json_extract(config,'$.email'),json_extract(config,'$.browser_id') FROM sessions WHERE kind='lookup'").filter(a => W.platforms[a.platform]?.lookup),
+    contacts: all('SELECT id,platform,name,url,role,title,company,job_title,status,note,created,messaged_at FROM contacts WHERE hidden=0 ORDER BY id DESC LIMIT 200'),
+    outreach: all('SELECT DISTINCT s.platform,s.email,o.enabled,o.message,o.daily,o.blocked_until FROM searches s LEFT JOIN outreach o ON o.platform=s.platform AND o.email=s.email').filter(o => W.platforms[o.platform]?.reach).map(o => ({ ...o, enabled: o.enabled || 0, daily: o.daily || 10, message: o.message || DEFAULT_MESSAGE })),
     details: all('SELECT id,owner,question,answer FROM details ORDER BY question'),
     resumes: all('SELECT id,name,created,text FROM resumes ORDER BY id DESC').map(({ text, ...r }) => ({ ...r, email: emailIn(text), owner: ownerOf(text) })), browsers: all('SELECT id,name,seen FROM browsers ORDER BY name') });
   if (m === 'POST' && p === '/api/browsers/refresh') {
@@ -94,7 +97,7 @@ async function api(req, res) {
   }
   if (m === 'GET' && p === '/api/alerts') { // small answer for the Android app's background checks
     const since = Number(url.searchParams.get('since')) || 0, now = Date.now(), label = { done: 'finished', failed: 'failed', needs_you: 'needs you' };
-    return send(res, 200, { now, active: get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n, questions: all("SELECT id,session_id,question FROM questions WHERE status='open' ORDER BY id").map(q => ({ ...q, id: String(q.id) })),
+    return send(res, 200, { now, active: get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n, questions: all("SELECT id,session_id,question FROM questions WHERE status IN ('open','held') ORDER BY id").map(q => ({ ...q, id: String(q.id) })),
       sessions: all("SELECT id,title,status,substr(step,1,300) step FROM sessions s WHERE ended>? AND ended<=? AND status IN ('done','failed','needs_you') AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.session_id=s.id AND q.status='open') ORDER BY id LIMIT 10", since, now).map(s => ({ ...s, label: label[s.status] })) });
   }
   if (m === 'GET' && p === '/api/applied') return send(res, 200, all("SELECT * FROM jobs WHERE apply_status='applied' ORDER BY applied_at DESC LIMIT 300"));
@@ -104,10 +107,17 @@ async function api(req, res) {
     if (get("SELECT 1 FROM sessions WHERE kind='lookup' AND status IN ('queued','running') AND json_extract(config,'$.platform')=? AND json_extract(config,'$.email')=?", b.platform, email)) fail(409, 'This account is already being checked');
     return send(res, 200, { id: W.createLookup({ platform: b.platform, email, browser_id: b.browser_id }, 'you') });
   }
+  if (m === 'PUT' && p === '/api/outreach') {
+    const b = await json(req), msg = typeof b.message === 'string' ? b.message.trim().slice(0, 1500) : '', email = String(b.email || '');
+    if (!W.platforms[b.platform]?.reach || !get('SELECT 1 FROM searches WHERE platform=? AND email=?', b.platform, email)) fail(404, 'Save a search for this account first');
+    if (msg.length < 20) fail(400, 'Write the message to send');
+    run('INSERT INTO outreach(platform,email,enabled,message,daily) VALUES(?,?,?,?,?) ON CONFLICT(platform,email) DO UPDATE SET enabled=excluded.enabled, message=excluded.message, daily=excluded.daily', b.platform, email, Number(b.enabled) === 1 ? 1 : 0, msg, Math.max(1, Math.min(20, Math.round(Number(b.daily)) || 10)));
+    return send(res, 200, {});
+  }
   if (m === 'POST' && p === '/api/searches') {
     const o = searchInput(await json(req));
-    const id = Number(run('INSERT INTO searches(domain,platform,email,browser_id,resume_id,modes,location,max_jobs,sched_kind,sched_value,next_run,auto_apply,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      o.domain, o.platform, o.email, o.browser_id, o.resume_id, JSON.stringify(o.modes), o.location, o.max_jobs, o.sched_kind, o.sched_value, o.next_run, o.auto_apply, Date.now()).lastInsertRowid);
+    const id = Number(run('INSERT INTO searches(domain,platform,email,browser_id,resume_id,modes,location,max_jobs,sched_kind,sched_value,next_run,auto_apply,consent,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      o.domain, o.platform, o.email, o.browser_id, o.resume_id, JSON.stringify(o.modes), o.location, o.max_jobs, o.sched_kind, o.sched_value, o.next_run, o.auto_apply, o.consent, Date.now()).lastInsertRowid);
     return send(res, 200, { id });
   }
   const detail = b => {
@@ -121,15 +131,15 @@ async function api(req, res) {
   const br = /^\/api\/browsers\/([\w-]+)$/.exec(p);
   if (br && m === 'PUT') { const n = label((await json(req)).name); if (!run('UPDATE browsers SET name=? WHERE id=?', n, br[1]).changes) fail(404, 'Browser not found'); return send(res, 200, {}); }
   if (br && m === 'DELETE') { if (get('SELECT 1 FROM searches WHERE browser_id=?', br[1])) fail(409, 'A saved search uses this browser'); run('DELETE FROM browsers WHERE id=?', br[1]); return send(res, 200, {}); }
-  const r = /^\/api\/(searches|sessions|resumes|jobs|details|questions|items)\/(\d+)(?:\/(\w+))?$/.exec(p); if (!r) fail(404, 'Not found');
+  const r = /^\/api\/(searches|sessions|resumes|jobs|details|questions|items|contacts)\/(\d+)(?:\/(\w+))?$/.exec(p); if (!r) fail(404, 'Not found');
   const [, kind, sid, act] = r, id = Number(sid);
   if (kind === 'searches') {
     if (!get('SELECT 1 FROM searches WHERE id=?', id)) fail(404, 'Search not found');
     if (m === 'POST' && act === 'start') return send(res, 200, { id: W.createSession(id, 'you') });
     if (m === 'PUT' && !act) {
       const o = searchInput(await json(req));
-      run('UPDATE searches SET domain=?,platform=?,email=?,browser_id=?,resume_id=?,modes=?,location=?,max_jobs=?,sched_kind=?,sched_value=?,next_run=?,auto_apply=? WHERE id=?',
-        o.domain, o.platform, o.email, o.browser_id, o.resume_id, JSON.stringify(o.modes), o.location, o.max_jobs, o.sched_kind, o.sched_value, o.next_run, o.auto_apply, id);
+      run('UPDATE searches SET domain=?,platform=?,email=?,browser_id=?,resume_id=?,modes=?,location=?,max_jobs=?,sched_kind=?,sched_value=?,next_run=?,auto_apply=?,consent=? WHERE id=?',
+        o.domain, o.platform, o.email, o.browser_id, o.resume_id, JSON.stringify(o.modes), o.location, o.max_jobs, o.sched_kind, o.sched_value, o.next_run, o.auto_apply, o.consent, id);
       return send(res, 200, { id });
     }
     if (m === 'DELETE' && !act) { run('DELETE FROM searches WHERE id=?', id); return send(res, 200, {}); }
@@ -138,7 +148,7 @@ async function api(req, res) {
     if (m === 'GET' && !act) {
       const s = get('SELECT id,kind,config,search_id,title,status,step,trigger,created,started,ended FROM sessions WHERE id=?', id) || fail(404, 'Session not found');
       const cfg = JSON.parse(s.config || '{}'); delete s.config;
-      return send(res, 200, { ...s, can_apply: !!W.platforms[cfg.platform]?.apply, items: all('SELECT * FROM items WHERE session_id=? AND hidden=0 ORDER BY id', id), jobs: all('SELECT * FROM jobs WHERE (session_id=? OR apply_session=?) AND hidden=0 ORDER BY score DESC, id', id, id), events: all('SELECT at,kind,text FROM events WHERE session_id=? ORDER BY id DESC LIMIT 100', id) });
+      return send(res, 200, { ...s, can_apply: !!W.platforms[cfg.platform]?.apply, items: all('SELECT * FROM items WHERE session_id=? AND hidden=0 ORDER BY id', id), contacts: all('SELECT * FROM contacts WHERE (session_id=? OR message_session=?) AND hidden=0 ORDER BY id', id, id), jobs: all('SELECT * FROM jobs WHERE (session_id=? OR apply_session=?) AND hidden=0 ORDER BY score DESC, id', id, id), events: all('SELECT at,kind,text FROM events WHERE session_id=? ORDER BY id DESC LIMIT 100', id) });
     }
     if (m === 'PUT' && !act) { const t = label((await json(req)).title); if (!run('UPDATE sessions SET title=? WHERE id=?', t, id).changes) fail(404, 'Session not found'); return send(res, 200, {}); }
     if (m === 'DELETE' && !act) {
@@ -153,6 +163,7 @@ async function api(req, res) {
     const b = await json(req), a = typeof b.answer === 'string' ? b.answer.trim().slice(0, 500) : ''; if (!a) fail(400, 'Enter an answer');
     if (!W.answerQuestion(id, a, b.remember === true)) fail(409, 'This question is no longer open'); return send(res, 200, {});
   }
+  if (kind === 'contacts' && m === 'DELETE' && !act) { run("UPDATE contacts SET hidden=1, status=CASE WHEN status IN ('invited','connected') THEN 'dropped' ELSE status END WHERE id=? AND status NOT IN ('inviting','messaging')", id); return send(res, 200, {}); } // kept, so they are never contacted again
   if (kind === 'items' && m === 'DELETE' && !act) { run('UPDATE items SET hidden=1 WHERE id=?', id); return send(res, 200, {}); }
   if (kind === 'details' && !act) {
     const old = get('SELECT owner FROM details WHERE id=?', id); if (!old) fail(404, 'Detail not found');

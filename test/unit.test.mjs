@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { guard, noteTabs, nextRun, mcp, asksSecret, emailIn, ownerOf, cleanJob, onPlatform, PLATFORMS, C } from '../server/logic.mjs';
+import { guard, noteTabs, nextRun, mcp, personUrl, fillMessage, DEFAULT_MESSAGE, openSite, siteOf, asksSecret, emailIn, ownerOf, cleanJob, onPlatform, PLATFORMS, C } from '../server/logic.mjs';
 const st = () => ({ browserId: 'A', checkUrl: 'http://127.0.0.1:1/check/x', platform: PLATFORMS.naukri, selected: false, verified: false });
 test('guard enforces browser, PC check, platform, then allows', () => {
   const s = st(), nav = url => guard(s, C + 'navigate', { url });
@@ -17,6 +17,26 @@ test('apply sessions act only on the approved job and on the platform', () => {
   noteTabs(s, { content: '  • tabId 5: "Careers" ("https://company.example/apply")' }); assert.ok(go('computer', { tabId: 5 }));
   assert.ok(guard({ ...s, kind: 'lookup' }, C + 'computer', { tabId: 5 }));
 });
+test('company sites open only through a real tab, and only the resume can be uploaded', () => {
+  const s = { ...st(), kind: 'apply', tabs: { 5: 'https://www.naukri.com/j', 6: 'https://careers.acme.co.in/job/1', 7: 'https://accounts.google.com/x' }, job: { url: 'https://www.naukri.com/j' }, hops: 0, selected: true, verified: true, account: true, resumeFile: 'C:\\w\\cv.pdf' }, go = (t, i) => guard(s, C + t, i);
+  assert.ok(go('computer', { tabId: 6 })); assert.ok(openSite(s, 'https://evil.com/a')); assert.ok(openSite(s, 'https://accounts.google.com/x')); assert.ok(openSite(s, 'https://www.naukri.com/j'));
+  assert.equal(openSite(s, 'https://careers.acme.co.in/job/1'), null); assert.equal(s.site, 'acme.co.in'); assert.equal(go('computer', { tabId: 6 }), null); assert.equal(go('navigate', { url: 'https://jobs.acme.co.in/apply' }), null); assert.ok(go('navigate', { url: 'https://other.co.in/' })); assert.ok(go('computer', { tabId: 7 }));
+  assert.equal(go('file_upload', { tabId: 6, paths: ['C:/w/cv.pdf'] }), null); assert.ok(go('file_upload', { tabId: 6, paths: ['C:/w/other.txt'] })); assert.ok(go('file_upload', { tabId: 6, paths: ['C:/w/cv.pdf', 'C:/x'] }));
+  assert.equal(guard(s, 'Read', { file_path: 'C:/w/cv.pdf' }), null); assert.ok(guard(s, 'Read', { file_path: 'C:/w/../x.txt' })); assert.ok(guard({ ...s, kind: 'search' }, 'Read', { file_path: 'C:/w/cv.pdf' })); assert.ok(guard({ ...s, resumeFile: null }, 'Read', {}));
+  assert.equal(siteOf('http://acme.com'), null); assert.equal(siteOf('https://10.0.0.1/'), null); assert.equal(siteOf('https://boards.greenhouse.io/a'), 'greenhouse.io');
+});
+test('outreach acts only on the chosen person', () => {
+  const L = PLATFORMS.linkedin, W = 'https://www.linkedin.com', url = W + '/in/asha-rao-1', s = { ...st(), platform: L, kind: 'apply', selected: true, verified: true, account: true, job: null, reach: { roles: [] }, person: null, resumeFile: 'C:/w/cv.pdf', tabs: { 1: url + '/?x=1', 2: W + '/in/other/', 3: W + '/feed/', 4: W + '/messaging/thread/1/' } }, go = (t, i) => guard(s, C + t, i);
+  assert.ok(go('computer', { tabId: 1 })); assert.equal(go('navigate', { url: W + '/search/results/people/?keywords=x' }), null); assert.ok(go('navigate', { url: W + '/feed/' })); assert.ok(go('navigate', { url: 'https://evil.com/in/a' }));
+  s.person = { url }; assert.equal(go('computer', { tabId: 1 }), null); for (const t of [2, 3, 4]) assert.ok(go('computer', { tabId: t })); assert.ok(go('file_upload', { tabId: 1, paths: ['C:/w/cv.pdf'] }));
+  s.reach = null; s.kind = 'followup'; assert.equal(go('computer', { tabId: 4 }), null); assert.ok(go('computer', { tabId: 2 })); assert.equal(go('file_upload', { tabId: 1, paths: ['C:/w/cv.pdf'] }), null); assert.ok(go('file_upload', { tabId: 1, paths: ['C:/w/x'] }));
+  assert.equal(go('navigate', { url }), null); assert.ok(go('navigate', { url: W + '/in/other/' })); s.person = null; assert.ok(go('computer', { tabId: 4 })); assert.equal(go('navigate', { url: L.reach.connections }), null);
+  assert.equal(personUrl('https://in.linkedin.com/in/Asha-Rao-1/details?x=1', L), url); assert.equal(personUrl('/in/asha-rao-1', L), url); assert.equal(personUrl(W + '/company/x', L), null); assert.equal(personUrl('https://evil.com/in/a', L), null);
+});
+test('messages come from the template, and pages cannot add links', () => {
+  const m = fillMessage(DEFAULT_MESSAGE, { name: 'Dr. Asha Rao', job_title: 'Lead https://evil.com <b>', company: 'Net {role} Co' }); assert.match(m, /^Hi Asha, /); assert.ok(!/evil|[<>{}]/.test(m)); assert.match(fillMessage('{name}', { name: '' }), /there/);
+});
+test('LinkedIn job links are cleaned', () => { for (const u of ['https://www.linkedin.com/jobs/search/?currentJobId=42&x=1', 'https://in.linkedin.com/jobs/view/dev-at-acme-42?trk=a', '/jobs/view/42/']) assert.equal(cleanJob({ url: u, title: 'x' }, PLATFORMS.linkedin).url, 'https://www.linkedin.com/jobs/view/42/'); assert.equal(cleanJob({ url: 'https://www.linkedin.com/feed/', title: 'x' }, PLATFORMS.linkedin), null); });
 test('look-alike hosts are refused', () => { for (const u of ['https://naukri.com.evil.com', 'https://evilnaukri.com', 'http://naukri.com', 'https://a@naukri.com', 'javascript:1']) assert.equal(onPlatform(u, PLATFORMS.naukri), false); });
 test('schedules', () => {
   const t = new Date(2026, 11, 27, 20, 0).getTime();
@@ -37,6 +57,6 @@ test('secrets are never asked, emails are read from resumes', () => {
   assert.equal(emailIn('Name | Dev.One@Mail.com | +91'), 'dev.one@mail.com'); assert.equal(emailIn('none'), '');
 });
 test('reporting tools', async () => {
-  assert.equal(await mcp({ method: 'notifications/initialized' }), null); assert.equal((await mcp({ id: 1, method: 'tools/list' })).result.tools.length, 10);
+  assert.equal(await mcp({ method: 'notifications/initialized' }), null); assert.equal((await mcp({ id: 1, method: 'tools/list' })).result.tools.length, 16);
   assert.equal((await mcp({ id: 1, method: 'tools/call', params: { name: 'x' } }, () => ({ error: true, text: 'no' }))).result.isError, true);
 });
