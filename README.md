@@ -1,26 +1,173 @@
 # Job Hunter
 
-Everything runs on this PC. The phone opens it through a QR code. Design: `docs/WORKFLOW.md`.
+Job Hunter looks for jobs for you and applies to the ones you choose. You control it from your phone, and your PC does the work.
 
-Status: search and apply on Naukri; read-only lookup on Naukri and LinkedIn. Not built yet: company career sites, HR email drafts, LinkedIn/Indeed search and applying, notifications, the Android app.
+**How it works, in short:**
 
-## Use it from anywhere (one-time setup)
-1. Install Tailscale on this PC and on the phone (tailscale.com) and sign in to the same Tailscale account on both.
-2. On the PC run `tailscale serve --bg 4717`. If it asks, enable HTTPS with the link it prints. Do not use `tailscale funnel`: that makes the app public.
+1. On your phone, you say what job you want, such as "Android Developer".
+2. Your PC opens Chrome, and Claude (an AI assistant) searches the job site using your account.
+3. The jobs appear on your phone, each with a score showing how well it fits your resume.
+4. You tick the ones you like, and Claude applies to them.
+5. If Claude needs to know something, such as your notice period, it asks you on your phone.
 
-## Start
-1. `npm start`
-2. On the PC open http://127.0.0.1:4718 and scan the QR code. The phone stays paired; remove it on the same page.
-3. In the app: Setup > add a resume, Find browsers. Then Searches > New search.
-4. In that Chrome browser on the PC, sign in to Naukri yourself. The app never stores job-site passwords.
+## What it can do today
 
-The PC must be on, awake and signed in to Windows with Chrome open. A schedule missed while it was off runs once when it is back.
-Two sessions run at once (`JH_MAX` changes this); more wait in a queue.
+| Feature | Naukri | LinkedIn | Indeed |
+|---|---|---|---|
+| Search for jobs | Yes | Not yet | Not yet |
+| Apply to jobs | Yes (new, start with one job) | Not yet | Not yet |
+| Check notifications, connection requests and messages | Yes (new) | Yes (new) | Not yet |
 
-`npm start -- --lan` serves the app on the local Wi-Fi without encryption. Prefer Tailscale.
+Not ready yet: applying on company websites, writing emails to HR, and phone notifications.
 
-## Tests
-- `npm test`: rules, no browser.
-- `node test/edit.mjs`: editing and deleting, no Claude or browser.
-- `node test/apply.mjs`: applying and lookup with real Claude on the fake site.
-- `node test/e2e.mjs`: about a minute, real Claude and Chrome against a fake job site.
+## Before you start: please read
+
+- **Your account could be restricted.** Job sites do not like automated tools, and LinkedIn does not allow them. Use this at your own risk and do not apply to hundreds of jobs at once.
+- **Use your own Claude account.** Claude's rules do not allow sharing one account between people.
+- **Your PC must stay on.** If it is off or asleep, nothing runs.
+
+## What you need
+
+- A Windows PC with Google Chrome
+- A phone (this was tried with Android)
+- A paid Claude plan
+- A Naukri account
+- Your resume as a PDF. It must be a normal PDF, not a photo or scan.
+
+## Set it up (one time only)
+
+### Step 1: Install these on your PC
+
+1. **Node.js**, which runs the app: https://nodejs.org (version 24 or newer)
+2. **Git**, which downloads the app: https://git-scm.com
+3. **Claude Code**: https://code.claude.com. Open it once and sign in.
+4. **Claude in Chrome**, a Chrome extension: https://claude.com/chrome. Sign in with the **same** Claude account.
+5. **Tailscale**, which lets your phone reach your PC privately from anywhere: https://tailscale.com/download. Sign in.
+
+### Step 2: Install Tailscale on your phone
+
+Get it from the app store, sign in with the **same** Tailscale account, and turn it on.
+
+### Step 3: Download Job Hunter
+
+Open **PowerShell** on your PC (press the Windows key, type `powershell`, press Enter). Type these lines one at a time:
+
+```
+git clone https://github.com/Prabhash05Shankar/job-hunter.git
+cd job-hunter
+npm.cmd install
+```
+
+This is a private project, so GitHub may ask you to sign in. The owner must have given you access.
+
+### Step 4: Connect your PC to your phone
+
+1. Open https://login.tailscale.com/admin/dns, scroll down to **HTTPS Certificates**, and turn it on.
+2. In PowerShell, type:
+
+   ```
+   tailscale serve --bg 4717
+   ```
+
+   If it shows a link, open it, approve, and run the line again. If it offers **Funnel**, leave that off, because it would make your app public.
+
+### Step 5: Sign in to Naukri
+
+Open Naukri in Chrome on your PC and sign in yourself. Job Hunter never asks for your password and never saves it.
+
+## Start it
+
+You do this each time you restart your PC.
+
+1. Open PowerShell, go to the job-hunter folder, and type:
+
+   ```
+   npm.cmd start
+   ```
+
+   Leave this window open. Closing it stops the app.
+2. Open Chrome and leave it open.
+
+**The first time only,** connect your phone:
+
+1. On the PC, open http://127.0.0.1:4718. You will see a QR code.
+2. Scan it with your phone camera within 2 minutes, and open the link.
+3. When you see "Connected to" and your PC's name, it worked. Add the page to your home screen so it opens like an app.
+
+You do not need to scan again. If the code has expired, reload the page for a new one.
+
+## Use it
+
+### 1. Fill in Setup
+
+Open the **Setup** tab on your phone.
+
+- **Add a resume PDF:** choose your resume.
+- **My details:** add things your resume may not say, such as notice period, current salary, expected salary and total experience. This means fewer questions later.
+- **Find browsers:** tap it and wait about 20 seconds. Your Chrome appears in the list. Tap **Edit** to give it a name you will recognise.
+
+### 2. Search for jobs
+
+1. Open **Searches** and tap **New search**.
+2. Fill in the job you want and the email you use on Naukri. Work mode and location are optional.
+3. Tap **Save and start**. For your first try, set **Most jobs per session** to 5.
+
+Open **Sessions** to watch. Tap a card to see what Claude is doing right now.
+
+### 3. Apply
+
+1. When the search says **Done**, tap its card.
+2. Tick the jobs you want, or tap **Select all**.
+3. Tap **Apply**. Try just one job the first time, then check on Naukri that it worked.
+
+| What it says | What it means |
+|---|---|
+| Applied | Sent. The site's own confirmation is shown below it. |
+| Apply on company site | You need to apply yourself. Tap **Open job**. |
+| No longer open | The job has closed. |
+| Not applied | It did not work. The reason is shown. |
+| Check on the site | It was interrupted. Look on Naukri to see if it was sent. |
+
+### 4. Answer questions
+
+If you see **Claude needs an answer**, tap a choice or type your reply. Keep **Remember for next time** ticked and it will not ask again. If you are away, the session waits and carries on after you answer. There are no alerts yet, so open the app now and then to check.
+
+### 5. Run it by itself (optional)
+
+Edit a saved search to change these:
+
+- **Schedule:** every few hours, or every day at a time you pick, such as 9 PM.
+- **After searching:** choose **Apply automatically** to apply without asking you first. You set the lowest match score. This is off unless you turn it on.
+
+### 6. Check your messages
+
+Open **Look up** and choose an account to check. It collects notifications, connection requests, messages and job invites. It only reads. It never replies or accepts anything.
+
+## If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| The app does not open on your phone | Check that the PC is on, the PowerShell window is still open, and Tailscale is on in your phone. |
+| "No connected Chrome was found" | Open Chrome on the PC and check that the Claude extension is signed in. |
+| "Needs you" | Open the card and read the message. Usually you need to sign in or solve a CAPTCHA on the PC. Then tap **Continue**. |
+| It says the wrong account is signed in | Choose that account, or sign in to the right one on the PC and tap **Continue**. |
+| A session is stuck | Tap **Stop**, then **Run again**. |
+| "No text found in this PDF" | Your resume is a scan. Save it as a PDF from Word or Google Docs. |
+| You lost your phone | On the PC, open http://127.0.0.1:4718 and tap **Remove** next to it. |
+
+## Your privacy
+
+- Your resume, answers and job list are saved in the `data` folder on your PC. They are not uploaded to GitHub.
+- Claude reads your resume and the job pages to do its work, so that information goes to your Claude account's service.
+- Only phones you have paired can use the app.
+- Never save passwords, OTPs, or ID and bank numbers in the app.
+- To keep a backup, stop the app and copy the `data` folder somewhere safe.
+
+## For developers
+
+- How it is designed: [docs/WORKFLOW.md](docs/WORKFLOW.md)
+- `npm test`: quick rule checks
+- `node test/edit.mjs`: editing and deleting, without Claude
+- `node test/e2e.mjs` and `node test/apply.mjs`: full runs with real Claude and Chrome on a fake job site. `apply.mjs` and `control.mjs` contain a browser ID that you must change to your own.
+- Settings (environment variables): `JH_MAX` for sessions at once (default 2), `JH_PORT` for the port (default 4717), `JH_CLAUDE` if Claude Code is not at `%USERPROFILE%\.local\bin\claude.exe`
+- `node server/main.mjs --lan` serves the app on local Wi-Fi without encryption. Tailscale is safer.
