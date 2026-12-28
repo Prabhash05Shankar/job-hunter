@@ -8,7 +8,10 @@ export const PLATFORMS = {
     applyHint: '"Easy Apply" is a form in steps on LinkedIn: go through Next, Review and Submit, attach the resume given below, and untick "Follow company". A plain "Apply" button opens the company site; a "Continue applying" pop-up may come first.',
     reach: { person: /^\/in\/([^/]+)/, open: /^\/(search\/results\/people|company|in)\//, act: /^\/preload\//, chat: /^\/messaging\//, connections: 'https://www.linkedin.com/mynetwork/invite-connect/connections/', find: 'https://www.linkedin.com/search/results/people/?keywords=' },
     inbox: 'Open https://www.linkedin.com/notifications/ , then https://www.linkedin.com/mynetwork/invitation-manager/received/ for connection requests, then https://www.linkedin.com/messaging/ for the message list.' },
-  indeed: { name: 'Indeed', hosts: ['indeed.com'], profile: 'https://profile.indeed.com/', ready: false },
+  indeed: { name: 'Indeed', hosts: ['indeed.com'], profile: 'https://profile.indeed.com/', ready: true, apply: true, lookup: true,
+    search: 'Use https://in.indeed.com/jobs?q=...&l=...&sort=date (l=remote for remote jobs, empty for anywhere; start=10, 20 for more pages). Report each job as https://in.indeed.com/viewjob?jk=<id>, with the jk from its link in the results.',
+    applyHint: '"Easily apply" or "Apply now" opens a form in steps on smartapply.indeed.com: go through Continue, choose the resume given below, review and submit. "Apply on company site" opens the company site. Never open Indeed\'s account settings; they ask for a code.',
+    inbox: 'Open https://messages.indeed.com/conversations for the message list, then https://in.indeed.com/notifications . Never accept updated terms; if a pop-up about them hides the page, call report_needs_user.' },
 };
 export const C = 'mcp__claude-in-chrome__';
 // No clicking, typing or scripting tools: a search session can only open pages and read them.
@@ -121,6 +124,11 @@ export function cleanJob(j, platform) {
   if (platform === PLATFORMS.linkedin) { // one link per job, however it was reached
     const id = /^\d+$/.exec(u.searchParams.get('currentJobId') || '')?.[0] || /^\/jobs\/view\/(?:[^/]*-)?(\d+)\/?$/.exec(u.pathname)?.[1]; if (!id) return null;
     u.hostname = 'www.linkedin.com'; u.pathname = `/jobs/view/${id}/`; u.search = '';
+  }
+  if (platform === PLATFORMS.indeed) {
+    const id = /^[0-9a-f]{16}$/i.exec(u.searchParams.get('jk') || u.searchParams.get('vjk') || '')?.[0]; if (!id) return null;
+    if (!/^[a-z]{2}\.indeed\.com$/.test(u.hostname)) u.hostname = 'in.indeed.com';
+    u.pathname = '/viewjob'; u.search = '?jk=' + id.toLowerCase();
   }
   for (const k of [...u.searchParams.keys()]) if (/^(src|sid|xp|px|utm_.*|ref|trk|from)$/i.test(k)) u.searchParams.delete(k);
   const email = s(j.hr_email);

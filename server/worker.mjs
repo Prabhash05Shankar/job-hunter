@@ -117,11 +117,22 @@ function insertSession(kind, searchId, title, cfg, trigger) {
   return Number(run('INSERT INTO sessions(kind,search_id,title,config,status,step,trigger,created) VALUES(?,?,?,?,?,?,?,?)', kind, searchId, title, JSON.stringify(cfg), 'queued', 'Waiting to start', trigger, Date.now()).lastInsertRowid);
 }
 const bad = (status, message) => { throw Object.assign(new Error(message), { status }); };
-export function createSession(searchId, trigger) {
+// One session for each platform of the search, or only for the one given. A schedule skips a platform that is still being searched.
+export function createSession(searchId, trigger, only) {
   const s = get('SELECT s.*, r.text resume FROM searches s JOIN resumes r ON r.id=s.resume_id WHERE s.id=?', searchId) || bad(404, 'Search not found');
-  const cfg = { domain: s.domain, platform: s.platform, email: s.email, browser_id: s.browser_id, modes: JSON.parse(s.modes), location: s.location, max_jobs: s.max_jobs, resume: s.resume, auto_apply: s.auto_apply };
-  const id = insertSession('search', searchId, `${s.domain} · ${platforms[s.platform]?.name || s.platform}`, cfg, trigger);
-  pump(); return id;
+  const busy = p => trigger === 'schedule' && get("SELECT 1 FROM sessions WHERE search_id=? AND kind='search' AND status IN ('queued','running') AND json_extract(config,'$.platform')=?", searchId, p);
+  const accounts = all('SELECT platform,email FROM search_accounts WHERE search_id=?', searchId).filter(a => (!only || a.platform === only) && !busy(a.platform));
+  if (!accounts.length && trigger !== 'schedule') bad(400, 'This search no longer uses that platform');
+  const cfg = { domain: s.domain, browser_id: s.browser_id, modes: JSON.parse(s.modes), location: s.location, max_jobs: s.max_jobs, resume: s.resume, auto_apply: s.auto_apply };
+  const ids = accounts.map(a => insertSession('search', searchId, `${s.domain} · ${platforms[a.platform]?.name || a.platform}`, { ...cfg, ...a }, trigger));
+  pump(); return ids[0];
+}
+// Jobs to apply to without asking. The same opening found on another platform is applied to only once.
+export function autoJobs(sessionId, min) {
+  const twin = "FROM jobs o WHERE o.platform<>j.platform AND o.company<>'' AND lower(trim(o.company))=lower(trim(j.company)) AND lower(trim(o.title))=lower(trim(j.title)) AND o.apply_status IN ('queued','applying','applied','waiting','check')";
+  const list = all(`SELECT j.id, (SELECT o.platform ${twin} LIMIT 1) twin FROM jobs j WHERE j.session_id=? AND j.score>=? AND j.hidden=0 AND j.apply_status='' ORDER BY j.score DESC`, sessionId, min);
+  for (const j of list) if (j.twin) run('UPDATE jobs SET apply_note=? WHERE id=?', `Skipped: the same job is already handled on ${platforms[j.twin]?.name || j.twin}.`, j.id);
+  return list.filter(j => !j.twin).map(j => j.id);
 }
 const CAN_APPLY = "hidden=0 AND apply_status IN ('','failed','check','external','waiting')";
 export function createApply(sourceId, jobIds, trigger, answers = []) {
@@ -331,7 +342,7 @@ function start(s) {
       if (s.kind === 'lookup' && get('SELECT status FROM sessions WHERE id=?', s.id)?.status === 'done') try { createFollowup(cfg.platform, cfg.email, 'auto'); } catch (e) { console.error(e); }
       const min = get('SELECT auto_apply n FROM searches WHERE id=?', s.search_id)?.n ?? cfg.auto_apply; // the current setting, even if changed during the run
       if (s.kind === 'search' && min > 0 && get('SELECT status FROM sessions WHERE id=?', s.id)?.status === 'done') {
-        const ids = all(`SELECT id FROM jobs WHERE session_id=? AND score>=? AND hidden=0 AND apply_status='' ORDER BY score DESC`, s.id, min).map(j => j.id);
+        const ids = autoJobs(s.id, min);
         if (ids.length && platform.apply) try { createApply(s.id, ids, 'auto'); } catch (e) { console.error(e); }
       }
     }
@@ -387,7 +398,7 @@ export function tick(now = Date.now()) {
   dailyFollowups(now);
   for (const s of all('SELECT * FROM searches WHERE next_run IS NOT NULL AND next_run<=?', now)) {
     run('UPDATE searches SET next_run=? WHERE id=?', nextRun(s.sched_kind, s.sched_value, now), s.id);
-    if (!get("SELECT 1 FROM sessions WHERE search_id=? AND kind='search' AND status IN ('queued','running')", s.id)) createSession(s.id, 'schedule');
+    createSession(s.id, 'schedule');
   }
 }
 // Once a day: did anyone accept? Then ask for the referral.

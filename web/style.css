@@ -14,4 +14,5 @@ main a:not(.btn){color:var(--go)}ul{padding-left:18px}li{margin:6px 0}:focus-vis
 .ask form{margin-top:10px}
 .tap{cursor:pointer}.pick{margin:0;display:flex;gap:10px;align-items:flex-start}.pick input{width:22px;min-height:22px;flex:none}.bar{position:sticky;top:0;background:var(--bg);padding:8px 0;margin:0;z-index:1}
 .btn[hidden]{display:none}
+fieldset{border:0;padding:0;margin:14px 0 0;min-width:0}legend{padding:0;font-weight:600}
 .group{margin-top:16px;overflow-wrap:anywhere}

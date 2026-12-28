@@ -14,16 +14,16 @@ Job Hunter looks for jobs for you and applies to them. You control it from your 
 
 | Feature | Naukri | LinkedIn | Indeed |
 |---|---|---|---|
-| Search for jobs | Yes | Yes (new) | Not yet |
-| Apply to jobs, on the site or the company's website | Yes | Yes (new, start with a few jobs) | Not yet |
+| Search for jobs | Yes | Yes (new) | Yes (new) |
+| Apply to jobs, on the site or the company's website | Yes | Yes (new, start with a few jobs) | New, not tried on a real job yet: start with one |
 | Connect with HR and managers, and ask for referrals | No | Yes (new, off until you turn it on) | No |
-| Check notifications, connection requests and messages | Yes (new) | Yes (new) | Not yet |
+| Check notifications, connection requests and messages | Yes (new) | Yes (new) | New, not tried yet |
 
 Not ready yet: writing emails to HR.
 
 ## Before you start: please read
 
-- **Your account could be restricted.** Job sites do not like automated tools, and LinkedIn does not allow them. Use this at your own risk and do not apply to hundreds of jobs at once.
+- **Your account could be restricted.** Job sites do not like automated tools. LinkedIn does not allow them, and Indeed does not allow automated applying and may disable accounts that do it. Use this at your own risk and do not apply to hundreds of jobs at once.
 - **Use your own Claude account.** Claude's rules do not allow sharing one account between people.
 - **Your PC must stay on.** If it is off or asleep, nothing runs.
 
@@ -32,7 +32,7 @@ Not ready yet: writing emails to HR.
 - A Windows PC with Google Chrome
 - A phone (this was tried with Android)
 - A paid Claude plan
-- A Naukri or LinkedIn account
+- A Naukri, LinkedIn or Indeed account
 - Your resume as a PDF. It must be a normal PDF, not a photo or scan.
 
 ## Set it up (one time only)
@@ -83,9 +83,9 @@ npm.cmd run phone-start
 
 This adds a small helper that starts by itself when you sign in to Windows. All it can do is turn on Job Hunter, and only for phones you have paired. Run the line again if you move the job-hunter folder. To remove the helper, type `npm.cmd run phone-start:remove`.
 
-### Step 6: Sign in to Naukri
+### Step 6: Sign in to the job sites
 
-Open Naukri in Chrome on your PC and sign in yourself. Job Hunter never asks for your password and never saves it.
+Open Naukri, LinkedIn or Indeed in Chrome on your PC and sign in yourself. If a site shows a pop-up about new terms, read and answer it yourself. Job Hunter never asks for your password and never saves it.
 
 ## Start it
 
@@ -128,8 +128,10 @@ Open the **Setup** tab on your phone.
 ### 2. Search for jobs
 
 1. Open **Searches** and tap **New search**.
-2. Fill in the job you want and the email you use on Naukri. Work mode and location are optional.
-3. Tap **Save and start**. For your first try, set **Most jobs per session** to 5.
+2. Fill in the job you want. Under **Platforms**, tick one or more, and check the account email for each. Work mode and location are optional.
+3. Tap **Save and start**. For your first try, set **Most jobs per platform** to 5.
+
+Each platform runs as its own session, two at a time. If the same job turns up on two platforms, automatic applying uses only one of them.
 
 Open **Sessions** to watch. Tap a card to see what Claude is doing right now.
 
@@ -210,6 +212,7 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 - Android app: `cd android`, then `gradlew.bat assembleRelease`. The file is `android/app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key of the PC that built it, so always build updates on the same PC.
 - `npm test`: quick rule checks
 - `node test/starter.mjs`: turning on the server from a phone, without Claude
+- `node test/multi.mjs`: one search on several platforms, without Claude
 - `node test/edit.mjs`: editing and deleting, without Claude
 - `node test/e2e.mjs` and `node test/apply.mjs`: full runs with real Claude and Chrome on a fake job site. `apply.mjs` and `control.mjs` contain a browser ID that you must change to your own.
 - Settings (environment variables): `JH_MAX` for sessions at once (default 2), `JH_PORT` for the port (default 4717), `JH_CLAUDE` if Claude Code is not at `%USERPROFILE%\.local\bin\claude.exe`

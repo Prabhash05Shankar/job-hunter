@@ -37,6 +37,11 @@ test('messages come from the template, and pages cannot add links', () => {
   const m = fillMessage(DEFAULT_MESSAGE, { name: 'Dr. Asha Rao', job_title: 'Lead https://evil.com <b>', company: 'Net {role} Co' }); assert.match(m, /^Hi Asha, /); assert.ok(!/evil|[<>{}]/.test(m)); assert.match(fillMessage('{name}', { name: '' }), /there/);
 });
 test('LinkedIn job links are cleaned', () => { for (const u of ['https://www.linkedin.com/jobs/search/?currentJobId=42&x=1', 'https://in.linkedin.com/jobs/view/dev-at-acme-42?trk=a', '/jobs/view/42/']) assert.equal(cleanJob({ url: u, title: 'x' }, PLATFORMS.linkedin).url, 'https://www.linkedin.com/jobs/view/42/'); assert.equal(cleanJob({ url: 'https://www.linkedin.com/feed/', title: 'x' }, PLATFORMS.linkedin), null); });
+test('Indeed job links are cleaned', () => {
+  const I = PLATFORMS.indeed, id = '70ed0b4c622b88ee', link = u => cleanJob({ url: u, title: 'x' }, I)?.url;
+  for (const u of [`/rc/clk?jk=${id}&bb=x&vjs=3`, `https://in.indeed.com/jobs?q=a&vjk=${id}`, `https://www.indeed.com/viewjob?jk=${id}&from=serp`]) assert.equal(link(u), 'https://in.indeed.com/viewjob?jk=' + id);
+  assert.equal(link(`https://uk.indeed.com/viewjob?jk=${id}`), 'https://uk.indeed.com/viewjob?jk=' + id); for (const u of ['https://in.indeed.com/jobs?q=a', 'https://in.indeed.com/viewjob?jk=1', `https://indeed.com.evil.com/viewjob?jk=${id}`]) assert.equal(link(u), undefined);
+});
 test('look-alike hosts are refused', () => { for (const u of ['https://naukri.com.evil.com', 'https://evilnaukri.com', 'http://naukri.com', 'https://a@naukri.com', 'javascript:1']) assert.equal(onPlatform(u, PLATFORMS.naukri), false); });
 test('schedules', () => {
   const t = new Date(2026, 11, 27, 20, 0).getTime();

@@ -35,6 +35,10 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('details') WHERE name='owner'")
   db.exec('DROP TABLE details_old; COMMIT');
 }
 add('sessions', 'kind', "TEXT DEFAULT 'search'"); add('searches', 'auto_apply', 'INTEGER DEFAULT 0'); add('searches', 'consent', 'INTEGER DEFAULT 0');
+add('searches', 'accounts', 'TEXT');
+// One row per platform of each saved search. Searches saved before they could have several use their single platform.
+db.exec(`CREATE TEMP VIEW search_accounts AS SELECT s.id search_id, s.browser_id, a.value->>'platform' platform, a.value->>'email' email
+  FROM searches s, json_each(coalesce(s.accounts, json_array(json_object('platform', s.platform, 'email', s.email)))) a`);
 add('jobs', 'apply_status', "TEXT DEFAULT ''"); add('jobs', 'apply_note', "TEXT DEFAULT ''"); add('jobs', 'apply_session', 'INTEGER'); add('jobs', 'applied_at', 'INTEGER');
 if (!db.prepare("SELECT 1 FROM pragma_table_info('jobs') WHERE name='hidden'").get()) db.exec('ALTER TABLE jobs ADD COLUMN hidden INTEGER DEFAULT 0');
 // People at a company the user asked to connect with. A person is contacted once per account, ever.

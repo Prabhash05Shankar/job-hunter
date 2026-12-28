@@ -28,7 +28,7 @@ const counts = s => s.kind === 'followup' ? `${s.jobs} messaged` : s.kind === 'l
 const sessionCard = s => h('div', { className: 'card tap', onclick: e => { if (!e.target.closest('button,a,input,label')) location.hash = 'session/' + s.id; } }, h('div', { className: 'top' }, h('h3', {}, h('a', { href: '#session/' + s.id }, s.title)), h('span', { className: 'status ' + s.status }, names[s.status])),
   h('p', {}, s.step), h('p', { className: 'dim' }, `${when(s.created)} · ${counts(s)}${{ schedule: ' · scheduled', auto: ' · automatic' }[s.trigger] || ''}`), sessionButtons(s));
 const sessionButtons = s => h('div', { className: 'row' }, active(s) ? act('Stop', () => api(`/sessions/${s.id}/stop`, 'POST'), 'bad') : null, s.status === 'needs_you' ? act('Continue', () => api(`/sessions/${s.id}/continue`, 'POST'), 'go') : null,
-  s.kind === 'search' && state.searches.some(x => x.id === s.search_id) ? act(active(s) ? 'Start another' : 'Run again', async () => { await api(`/searches/${s.search_id}/start`, 'POST'); location.hash = 'sessions'; }) : null, edit('session', s.id),
+  s.kind === 'search' && state.searches.some(x => x.id === s.search_id && x.accounts.some(a => a.platform === s.platform)) ? act(active(s) ? 'Start another' : 'Run again', async () => { await api(`/searches/${s.search_id}/start`, 'POST', { platform: s.platform }); location.hash = 'sessions'; }) : null, edit('session', s.id),
   active(s) ? null : del('s' + s.id, 'Delete', async () => { await api('/sessions/' + s.id, 'DELETE'); if (location.hash.startsWith('#session/')) location.hash = 'sessions'; }));
 const sched = s => s.sched_kind === 'every' ? `Every ${s.sched_value} hours, next ${when(s.next_run)}` : s.sched_kind === 'daily' ? `Daily at ${s.sched_value}, next ${when(s.next_run)}` : 'No schedule';
 
@@ -45,6 +45,7 @@ const questionCard = q => {
     q.kind === 'detail' ? [form, h('div', { className: 'checks' }, h('label', {}, keep, 'Remember for next time'))] : null);
 };
 const questions = list => list.length ? [h('h2', {}, 'Claude needs an answer'), list.map(questionCard)] : [];
+const platformName = id => state.platforms.find(p => p.id === id)?.name || id;
 const views = {
   sessions() {
     const on = state.sessions.filter(s => active(s) || s.status === 'needs_you'), off = state.sessions.filter(s => !on.includes(s));
@@ -61,7 +62,7 @@ const views = {
       h('p', { className: 'dim' }, 'Checking is read only: Claude does not reply, accept or delete. If you turned on referral requests in Setup, it then messages people who accepted your connection request. Opening these pages may clear the site’s own unread badges.')];
   },
   searches: () => [h('div', { className: 'row' }, h('a', { className: 'btn go', href: '#edit/new' }, 'New search')), state.searches.length ? state.searches.map(s => h('div', { className: 'card' }, h('h3', {}, s.domain),
-    h('p', {}, [state.platforms.find(p => p.id === s.platform)?.name, s.modes.join(', '), s.location].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `${s.email} · ${s.browser_name} · ${s.resume_name}`), h('p', { className: 'dim' }, sched(s) + (s.auto_apply ? (s.auto_apply > 1 ? ` · applies automatically from ${s.auto_apply}%` : ' · applies automatically') : '')),
+    h('p', {}, [s.accounts.map(a => platformName(a.platform)).join(', '), s.modes.join(', '), s.location].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `${[...new Set(s.accounts.map(a => a.email))].join(', ')} · ${s.browser_name} · ${s.resume_name}`), h('p', { className: 'dim' }, sched(s) + (s.auto_apply ? (s.auto_apply > 1 ? ` · applies automatically from ${s.auto_apply}%` : ' · applies automatically') : '')),
     h('div', { className: 'row' }, act('Start', async () => { await api(`/searches/${s.id}/start`, 'POST'); location.hash = 'sessions'; }, 'go'), h('a', { className: 'btn', href: '#edit/' + s.id }, 'Edit')))) : h('p', { className: 'dim' }, 'No saved searches yet.')],
   setup: () => [h('h2', {}, 'Resumes'), state.resumes.map(r => h('div', { className: 'card top' }, h('span', {}, r.name), edit('resume', r.id))),
     h('label', { htmlFor: 'pdf' }, 'Add a resume PDF'), h('input', { id: 'pdf', type: 'file', accept: 'application/pdf', onchange: async e => { const f = e.target.files[0]; if (!f) return; try { say(''); await api('/resumes', 'POST', f, { 'x-name': encodeURIComponent(f.name) }); last = ''; await refresh(); } catch (x) { say(x.message); } } }),
@@ -73,7 +74,7 @@ const views = {
     h('h2', {}, 'Browsers on the PC'), h('p', { className: 'dim' }, 'Each session uses one of these. A session stops if its browser is not on this PC.'), state.browsers.map(b => h('div', { className: 'card top' }, h('div', {}, b.name, h('p', { className: 'dim' }, 'Last found ' + when(b.seen))), edit('browser', b.id))),
     h('div', { className: 'row' }, act('Find browsers', () => api('/browsers/refresh', 'POST')), h('span', { className: 'dim' }, 'Takes about 20 seconds'))],
   edit(id) {
-    const s = state.searches.find(x => x.id === +id) || { modes: [], max_jobs: 20, sched_kind: 'none', platform: 'naukri', auto_apply: 1 };
+    const s = state.searches.find(x => x.id === +id) || { modes: [], max_jobs: 20, sched_kind: 'none', accounts: [{ platform: 'naukri' }], auto_apply: 1 };
     const field = (name, label, el) => [h('label', { htmlFor: name }, label), Object.assign(el, { id: name, name })];
     const opt = (list, v) => list.map(([a, b, off]) => h('option', { value: a, selected: String(a) === String(v ?? ''), disabled: !!off }, b));
     const hours = h('div', {}, field('hours', 'Repeat every (hours)', h('input', { type: 'number', min: 1, max: 168, value: s.sched_kind === 'every' ? s.sched_value : 4 }))), time = h('div', {}, field('time', 'Time', h('input', { type: 'time', value: s.sched_kind === 'daily' ? s.sched_value : '21:00' })));
@@ -83,15 +84,23 @@ const views = {
     kind.onchange = show; show();
     const save = async start => {
       const f = new FormData(form), o = Object.fromEntries(f); o.modes = f.getAll('modes'); o.sched_value = o.sched_kind === 'every' ? o.hours : o.sched_kind === 'daily' ? o.time : ''; o.auto_apply = o.auto === '1' ? o.min : 0;
+      o.accounts = plats.filter(p => p.on.checked).map(p => ({ platform: p.id, email: p.mail.value })); if (!o.accounts.length) throw new Error('Choose at least one platform');
       const r = await api(s.id ? '/searches/' + s.id : '/searches', s.id ? 'PUT' : 'POST', o); if (start) await api(`/searches/${r.id}/start`, 'POST'); location.hash = start ? 'sessions' : 'searches';
     };
-    const email = h('input', { type: 'email', value: s.email || state.resumes[0]?.email || '', autocomplete: 'email' }), resume = h('select', {}, opt(state.resumes.map(r => [r.id, r.name]), s.resume_id));
-    let typed = !!s.email; email.oninput = () => { typed = true; }; resume.onchange = () => { if (!typed) email.value = state.resumes.find(r => r.id === +resume.value)?.email || ''; };
+    const resume = h('select', {}, opt(state.resumes.map(r => [r.id, r.name]), s.resume_id));
+    // Each ticked platform has its own account email: the saved one, else one used there before, else the one in the resume.
+    const plats = state.platforms.map(p => {
+      const saved = s.accounts.find(a => a.platform === p.id), known = saved?.email || state.accounts.find(a => a.platform === p.id)?.email, x = { id: p.id, typed: !!known };
+      x.on = h('input', { type: 'checkbox', checked: !!saved, disabled: !p.ready, onchange: () => { x.box.hidden = !x.on.checked; } });
+      x.mail = h('input', { id: 'mail-' + p.id, type: 'email', value: known || (state.resumes.find(r => r.id === s.resume_id) || state.resumes[0])?.email || '', autocomplete: 'email', oninput: () => { x.typed = true; } });
+      x.label = h('label', {}, x.on, p.name + (p.ready ? '' : ' (not ready yet)')); x.box = h('div', { hidden: !saved }, h('label', { htmlFor: x.mail.id }, `Account email on ${p.name}`), x.mail); return x;
+    });
+    resume.onchange = () => { for (const p of plats) if (!p.typed) p.mail.value = state.resumes.find(r => r.id === +resume.value)?.email || ''; };
     const form = h('form', { onsubmit: e => e.preventDefault() }, field('domain', 'Domain', h('input', { value: s.domain || '', placeholder: 'Android Developer', required: true })),
-      field('platform', 'Platform', h('select', {}, opt(state.platforms.map(p => [p.id, p.name + (p.ready ? '' : ' (not ready yet)'), !p.ready]), s.platform))), field('email', 'Account email on that platform', email), s.email ? null : h('p', { className: 'dim' }, 'Filled in from your resume if it has one. Change it if this platform uses another.'),
+      h('fieldset', {}, h('legend', {}, 'Platforms'), h('div', { className: 'checks' }, plats.map(p => p.label)), h('p', { className: 'dim' }, 'Choose one or more. Each platform runs as its own session.'), plats.map(p => p.box)),
       field('browser_id', 'Browser', h('select', {}, opt(state.browsers.map(b => [b.id, b.name]), s.browser_id))), field('resume_id', 'Resume', resume),
       h('label', {}, 'Work mode (optional)'), h('div', { className: 'checks' }, ['remote', 'hybrid', 'on-site'].map(m => h('label', {}, h('input', { type: 'checkbox', name: 'modes', value: m, checked: s.modes.includes(m) }), m))),
-      field('location', 'Location (optional)', h('input', { value: s.location || '' })), field('max_jobs', 'Most jobs per session', h('input', { type: 'number', min: 1, max: 50, value: s.max_jobs })), field('auto', 'After searching', auto), min, field('consent', 'Required consent boxes on company forms', h('select', {}, opt([['0', 'Ask me each time'], ['1', 'Tick them for me']], s.consent ? '1' : '0'))), h('p', { className: 'dim' }, 'Such as agreeing to a company\u2019s privacy policy, when the form cannot be sent without it. Newsletters are never ticked.'), field('sched_kind', 'Schedule', kind), hours, time,
+      field('location', 'Location (optional)', h('input', { value: s.location || '' })), field('max_jobs', 'Most jobs per platform', h('input', { type: 'number', min: 1, max: 50, value: s.max_jobs })), field('auto', 'After searching', auto), min, field('consent', 'Required consent boxes on company forms', h('select', {}, opt([['0', 'Ask me each time'], ['1', 'Tick them for me']], s.consent ? '1' : '0'))), h('p', { className: 'dim' }, 'Such as agreeing to a company\u2019s privacy policy, when the form cannot be sent without it. Newsletters are never ticked.'), field('sched_kind', 'Schedule', kind), hours, time,
       h('div', { className: 'row' }, act('Save and start', () => save(true), 'go'), act('Save', () => save(false)), s.id ? act('Delete', async () => { await api('/searches/' + s.id, 'DELETE'); location.hash = 'searches'; }, 'bad') : null));
     return [!state.browsers.length || !state.resumes.length ? h('p', { className: 'needs_you' }, 'First add a resume and find browsers in Setup.') : null, form];
   },
