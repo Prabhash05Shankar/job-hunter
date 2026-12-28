@@ -2,7 +2,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomInt, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import QRCode from 'qrcode';
 import { extractText, getDocumentProxy } from 'unpdf';
@@ -17,7 +17,7 @@ if (process.env.JH_TEST) W.platforms.test = { name: 'Test site', test: true, ori
   reach: { person: /^\/mock\/in\/([^/]+)/, open: /^\/mock\/(people|in)/, act: /^\/mock\/invite/, chat: /^\/mock\/chat/, connections: `${adminBase}/mock/connections`, find: `${adminBase}/mock/people?keywords=` } };
 const hash = t => createHash('sha256').update(t).digest('hex');
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
-const codes = new Map(); // pairing code -> expiry
+const codes = new Map(); // pairing code -> { until, all }. The QR code and the short code for typing are one offer: using either ends both.
 let refreshing = null;
 
 const body = (req, max = 1e6) => new Promise((ok, no) => {
@@ -58,22 +58,22 @@ async function api(req, res) {
     res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'");
     return send(res, 200, readFileSync(path.join(pub, 'index.html')), 'text/html; charset=utf-8');
   }
-  const files = { '/app.js': 'text/javascript', '/style.css': 'text/css', '/manifest.webmanifest': 'application/manifest+json', '/icon.svg': 'image/svg+xml' };
+  const files = { '/app.js': 'text/javascript', '/style.css': 'text/css', '/manifest.webmanifest': 'application/manifest+json', '/icon.svg': 'image/svg+xml', '/icon-180.png': 'image/png', '/icon-512.png': 'image/png', '/sw.js': 'text/javascript' };
   if (m === 'GET' && files[p]) return send(res, 200, readFileSync(path.join(pub, p)), files[p]);
   if (m === 'POST' && p === '/api/pair') {
-    const b = await json(req), exp = codes.get(b.code); codes.delete(b.code);
-    if (!exp || exp < Date.now()) fail(401, 'This QR code has expired. Show a new one on the PC.');
+    const b = await json(req), typed = String(b.code || ''), offer = codes.get(typed) || codes.get(typed.toUpperCase().replace(/[^A-Z0-9]/g, '')); for (const c of offer?.all || []) codes.delete(c);
+    if (!offer || offer.until < Date.now()) fail(401, 'This code is wrong or has expired. Reload the page on the PC for a new one.');
     const token = randomBytes(32).toString('base64url');
     run('INSERT INTO devices(name,token_hash,created,last_seen) VALUES(?,?,?,?)', String(b.name || 'Phone').slice(0, 60), hash(token), Date.now(), Date.now());
     return send(res, 200, { token, pc: os.hostname() });
   }
   const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
-  if (!token || !run('UPDATE devices SET last_seen=? WHERE token_hash=?', Date.now(), hash(token)).changes) fail(401, 'This phone is not paired');
+  if (!token || !run('UPDATE devices SET last_seen=? WHERE token_hash=?', Date.now(), hash(token)).changes) fail(401, 'This device is not paired');
 
   if (m === 'GET' && p === '/api/state') return send(res, 200, {
     pc: os.hostname(), platforms: Object.entries(W.platforms).map(([id, x]) => ({ id, name: x.name, ready: !!x.ready, apply: !!x.apply, lookup: !!x.lookup, reach: !!x.reach })),
     searches: all('SELECT s.*, r.name resume_name, b.name browser_name FROM searches s LEFT JOIN resumes r ON r.id=s.resume_id LEFT JOIN browsers b ON b.id=s.browser_id ORDER BY s.id DESC').map(s => ({ ...s, modes: JSON.parse(s.modes), accounts: s.accounts ? JSON.parse(s.accounts) : [{ platform: s.platform, email: s.email }] })),
-    sessions: all(`SELECT id,kind,search_id,json_extract(config,'$.platform') platform,title,status,step,trigger,created,started,ended,CASE kind WHEN 'followup' THEN (SELECT count(*) FROM contacts c WHERE c.message_session=sessions.id AND c.status='messaged') WHEN 'lookup' THEN (SELECT count(*) FROM items i WHERE i.session_id=sessions.id) WHEN 'apply' THEN (SELECT count(*) FROM jobs j WHERE j.apply_session=sessions.id AND j.apply_status='applied') ELSE (SELECT count(*) FROM jobs j WHERE j.session_id=sessions.id AND j.hidden=0) END jobs FROM sessions ORDER BY id DESC LIMIT 50`),
+    sessions: all(`SELECT id,kind,search_id,json_extract(config,'$.platform') platform,title,status,step,trigger,created,started,ended,CASE kind WHEN 'followup' THEN (SELECT count(*) FROM contacts c WHERE c.message_session=sessions.id AND c.status='messaged') WHEN 'lookup' THEN (SELECT count(*) FROM items i WHERE i.session_id=sessions.id) WHEN 'apply' THEN (SELECT count(*) FROM jobs j WHERE j.apply_session=sessions.id AND j.apply_status='applied') WHEN 'check' THEN (SELECT count(*) FROM jobs j WHERE j.review_session=sessions.id AND j.apply_status NOT IN ('review','reviewing')) ELSE (SELECT count(*) FROM jobs j WHERE j.session_id=sessions.id AND j.hidden=0) END jobs FROM sessions ORDER BY id DESC LIMIT 50`),
     questions: all("SELECT q.id,q.session_id,q.kind,q.question,q.why,q.options,s.title FROM questions q JOIN sessions s ON s.id=q.session_id WHERE q.status IN ('open','held') ORDER BY q.id").map(q => ({ ...q, options: JSON.parse(q.options) })),
     items: all('SELECT * FROM items WHERE hidden=0 ORDER BY id DESC LIMIT 150'), applied: get("SELECT count(*) n FROM jobs WHERE apply_status='applied'").n,
     accounts: all("SELECT platform,email,browser_id FROM search_accounts UNION SELECT json_extract(config,'$.platform'),json_extract(config,'$.email'),json_extract(config,'$.browser_id') FROM sessions WHERE kind='lookup'").filter(a => W.platforms[a.platform]?.lookup),
@@ -102,7 +102,7 @@ async function api(req, res) {
   if (m === 'GET' && p === '/api/alerts') { // small answer for the Android app's background checks
     const since = Number(url.searchParams.get('since')) || 0, now = Date.now(), label = { done: 'finished', failed: 'failed', needs_you: 'needs you' };
     return send(res, 200, { now, active: get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n, questions: all("SELECT id,session_id,question FROM questions WHERE status IN ('open','held') ORDER BY id").map(q => ({ ...q, id: String(q.id) })),
-      sessions: all("SELECT id,title,status,substr(step,1,300) step FROM sessions s WHERE ended>? AND ended<=? AND status IN ('done','failed','needs_you') AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.session_id=s.id AND q.status='open') ORDER BY id LIMIT 10", since, now).map(s => ({ ...s, label: label[s.status] })) });
+      sessions: all("SELECT id,title,status,substr(step,1,300) step FROM sessions s WHERE ended>? AND ended<=? AND status IN ('done','failed','needs_you') AND NOT (kind='check' AND status='done') AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.session_id=s.id AND q.status='open') ORDER BY id LIMIT 10", since, now).map(s => ({ ...s, label: label[s.status] })) });
   }
   if (m === 'GET' && p === '/api/applied') return send(res, 200, all("SELECT * FROM jobs WHERE apply_status='applied' ORDER BY applied_at DESC LIMIT 300"));
   if (m === 'POST' && p === '/api/lookup') {
@@ -152,7 +152,7 @@ async function api(req, res) {
     if (m === 'GET' && !act) {
       const s = get('SELECT id,kind,config,search_id,title,status,step,trigger,created,started,ended FROM sessions WHERE id=?', id) || fail(404, 'Session not found');
       const cfg = JSON.parse(s.config || '{}'); delete s.config;
-      return send(res, 200, { ...s, can_apply: !!W.platforms[cfg.platform]?.apply, items: all('SELECT * FROM items WHERE session_id=? AND hidden=0 ORDER BY id', id), contacts: all('SELECT * FROM contacts WHERE (session_id=? OR message_session=?) AND hidden=0 ORDER BY id', id, id), jobs: all('SELECT * FROM jobs WHERE (session_id=? OR apply_session=?) AND hidden=0 ORDER BY score DESC, id', id, id), events: all('SELECT at,kind,text FROM events WHERE session_id=? ORDER BY id DESC LIMIT 100', id) });
+      return send(res, 200, { ...s, can_apply: !!W.platforms[cfg.platform]?.apply, items: all('SELECT * FROM items WHERE session_id=? AND hidden=0 ORDER BY id', id), contacts: all('SELECT * FROM contacts WHERE (session_id=? OR message_session=?) AND hidden=0 ORDER BY id', id, id), jobs: all('SELECT * FROM jobs WHERE (session_id=? OR apply_session=? OR review_session=?) AND hidden=0 ORDER BY score DESC, id', id, id, id), events: all('SELECT at,kind,text FROM events WHERE session_id=? ORDER BY id DESC LIMIT 100', id) });
     }
     if (m === 'PUT' && !act) { const t = label((await json(req)).title); if (!run('UPDATE sessions SET title=? WHERE id=?', t, id).changes) fail(404, 'Session not found'); return send(res, 200, {}); }
     if (m === 'DELETE' && !act) {
@@ -241,11 +241,13 @@ async function admin(req, res) {
     run('DELETE FROM devices WHERE id=?', Number(r[1])); res.writeHead(303, { location: '/' }); return res.end();
   }
   if (m === 'GET' && p === '/') {
-    const base = await phoneUrl(); let qr = '<p>No phone address yet. Set up Tailscale (see README), then reload.</p>';
-    if (base) { const code = randomBytes(16).toString('hex'); for (const [k, e] of codes) if (e < Date.now()) codes.delete(k); codes.set(code, Date.now() + 120e3);
-      qr = `<div style="width:280px">${await QRCode.toString(`${base}/#pair=${code}`, { type: 'svg' })}</div><p>Scan with the phone camera within 2 minutes. Reload for a new code.</p><p><a href="${esc(base)}/#pair=${code}">Or open it on this PC</a> (${esc(base)})</p>`; }
+    const base = await phoneUrl(), code = randomBytes(16).toString('hex'), short = Array.from({ length: 8 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[randomInt(31)]).join(''), offer = { until: Date.now() + 120e3, all: [code, short] };
+    for (const [k, o] of codes) if (o.until < Date.now()) codes.delete(k); for (const c of offer.all) codes.set(c, offer);
+    let qr = `<p>No phone address yet. Set up Tailscale (see README), then reload.</p><p><a href="http://127.0.0.1:${PORT}/#pair=${code}">Open Job Hunter on this PC</a></p>`;
+    if (base) {
+      qr = `<div style="width:280px">${await QRCode.toString(`${base}/#pair=${code}`, { type: 'svg' })}</div><p>Scan with the phone within 2 minutes. Reload for a new code.</p><h2>iPhone or another computer</h2><p>Open <b>${esc(base)}</b> in its browser and type this code:</p><p style="font:600 32px ui-monospace,Consolas,monospace">${short.slice(0, 4)}-${short.slice(4)}</p><p><a href="${esc(base)}/#pair=${code}">Open Job Hunter on this PC</a></p>`; }
     const devs = all('SELECT * FROM devices ORDER BY id').map(d => `<li>${esc(d.name)}, last seen ${new Date(d.last_seen).toLocaleString()} <form method="post" action="/remove/${d.id}" style="display:inline"><button>Remove</button></form></li>`).join('');
-    return send(res, 200, `<!doctype html><meta charset="utf-8"><title>Job Hunter: pair a phone</title><body style="font:16px system-ui;max-width:560px;margin:40px auto"><h1>Pair a phone with ${esc(os.hostname())}</h1>${qr}<h2>Paired phones</h2><ul>${devs || '<li>None</li>'}</ul>`, 'text/html; charset=utf-8');
+    return send(res, 200, `<!doctype html><meta charset="utf-8"><title>Job Hunter: pair a device</title><body style="font:16px system-ui;max-width:560px;margin:40px auto"><h1>Pair a device with ${esc(os.hostname())}</h1>${qr}<h2>Paired devices</h2><ul>${devs || '<li>None</li>'}</ul>`, 'text/html; charset=utf-8');
   }
   if (process.env.JH_TEST && m === 'GET' && p.startsWith('/mock/')) { const { mock } = await import('../test/mock-site.mjs'); return send(res, 200, mock(new URL(req.url, 'http://x')), 'text/html'); }
   fail(404, 'Not found');

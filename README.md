@@ -1,6 +1,8 @@
 # Job Hunter
 
-Job Hunter looks for jobs for you and applies to them. You control it from your phone, and your PC does the work.
+Job Hunter looks for jobs for you and applies to them. You control it from your phone or any web browser, and your PC does the work.
+
+There are two ways to use it, with the same screens: the **Android app**, or the **web version** on an iPhone, iPad or computer. You can use both at once.
 
 **How it works, in short:**
 
@@ -30,7 +32,7 @@ Not ready yet: writing emails to HR.
 ## What you need
 
 - A Windows PC with Google Chrome
-- A phone (this was tried with Android)
+- An Android phone, an iPhone, or just a web browser. The web version has not been tried on a real iPhone yet.
 - A paid Claude plan
 - A Naukri, LinkedIn or Indeed account
 - Your resume as a PDF. It must be a normal PDF, not a photo or scan.
@@ -48,7 +50,7 @@ Not ready yet: writing emails to HR.
 ### Step 2: Set up your phone
 
 1. Install **Tailscale** from the app store, sign in with the **same** Tailscale account, and turn it on.
-2. Android only: install the **Job Hunter app**. Ask the owner for the file `app-release.apk`, open it on your phone and allow the install. On other phones, use the web page instead: scan the QR code with the camera.
+2. Android only: install the **Job Hunter app**. Ask the owner for the file `app-release.apk`, open it on your phone and allow the install. On an iPhone or iPad there is nothing more to install: you will use the web version.
 
 ### Step 3: Download Job Hunter
 
@@ -73,7 +75,7 @@ This is a private project, so GitHub may ask you to sign in. The owner must have
 
    If it shows a link, open it, approve, and run the line again. If it offers **Funnel**, leave that off, because it would make your app public.
 
-### Step 5: Let your phone turn on Job Hunter (optional, Android app only)
+### Step 5: Let your phone turn on Job Hunter (optional)
 
 In PowerShell, in the job-hunter folder, type:
 
@@ -81,7 +83,7 @@ In PowerShell, in the job-hunter folder, type:
 npm.cmd run phone-start
 ```
 
-This adds a small helper that starts by itself when you sign in to Windows. All it can do is turn on Job Hunter, and only for phones you have paired. Run the line again if you move the job-hunter folder. To remove the helper, type `npm.cmd run phone-start:remove`.
+This adds a small helper that starts by itself when you sign in to Windows. All it can do is turn on Job Hunter, and only for devices you have paired. Run the line again if you move the job-hunter folder. To remove the helper, type `npm.cmd run phone-start:remove`.
 
 ### Step 6: Sign in to the job sites
 
@@ -91,7 +93,7 @@ Open Naukri, LinkedIn or Indeed in Chrome on your PC and sign in yourself. If a 
 
 You do this each time you restart your PC.
 
-**From your phone,** if you did step 5: sign in to Windows on the PC, then open the Job Hunter app. If Job Hunter is off, the **Status** screen opens. Tap **Turn on Job Hunter**, then **Work from phone**. Chrome must also be open on the PC. The phone cannot wake a PC that is off or asleep.
+**From your phone,** if you did step 5: sign in to Windows on the PC, then open Job Hunter. If it is off, the **Status** screen opens. Tap **Turn on Job Hunter**, then **Work from phone** (**Open Job Hunter** in the web version). Chrome must also be open on the PC. The phone cannot wake a PC that is off or asleep.
 
 **On the PC:**
 
@@ -104,15 +106,23 @@ You do this each time you restart your PC.
    Leave this window open. Closing it stops the app.
 2. Open Chrome and leave it open.
 
-**The first time only,** connect your phone:
+**The first time only,** connect your Android phone:
 
 1. On the PC, open http://127.0.0.1:4718. You will see a QR code.
 2. Open the Job Hunter app and tap **Scan QR code**. Do this within 2 minutes.
 3. When you see "Connected to" and your PC's name, it worked. Allow notifications so the app can tell you when Claude has a question.
 
-Without the app, scan the code with your phone camera and open the link. Then add the page to your home screen.
+**On an iPhone or iPad:**
 
-You do not need to scan again. If the code has expired, reload the page for a new one.
+1. On the PC, open http://127.0.0.1:4718. Below the QR code you will see an address and a code to type.
+2. Open that address in **Safari**. Tap **Share**, then **Add to Home Screen**.
+3. Open **Job Hunter** from your Home Screen and type the code. If it has expired, reload the page on the PC for a new one.
+
+Do these in this order. The Home Screen app is separate from Safari, so connecting in Safari first does not count for it.
+
+**On a computer:** on the PC that runs Job Hunter, open http://127.0.0.1:4718 and click **Open Job Hunter on this PC**. On another computer, install Tailscale with the same account, open the address in a browser and type the code.
+
+You only connect each device once.
 
 ## Use it
 
@@ -131,13 +141,21 @@ Open the **Setup** tab on your phone.
 2. Fill in the job you want. Under **Platforms**, tick one or more, and check the account email for each. Work mode and location are optional.
 3. Tap **Save and start**. For your first try, set **Most jobs per platform** to 5.
 
-Each platform runs as its own session, two at a time. If the same job turns up on two platforms, automatic applying uses only one of them.
+Each platform runs as its own session, up to three at a time. If the same job turns up on two platforms, automatic applying uses only one of them.
 
 Open **Sessions** to watch. Tap a card to see what Claude is doing right now.
 
 ### 3. Apply
 
-New searches apply by themselves. A second card named "Apply to ... jobs" appears when the search ends. To choose the jobs yourself instead:
+New searches apply by themselves. Up to three Claude sessions share the work at the same time, and each has its own card:
+
+1. **The search** finds jobs and gives each one a first score.
+2. **Check matches** opens each good job, reads the full posting and scores it again. Poor matches and closed jobs are left out, and the card says why. It also asks you for missing details, such as notice period, before they are needed.
+3. **Apply to matches** applies to each job as soon as it passes. It does not wait for the search to end.
+
+Only one session applies on each account at a time. Indeed skips step 2, because opening many job pages there brings up its security check. If you stop one of these sessions, it is not started again by itself, and you can still apply to its jobs.
+
+To choose the jobs yourself instead:
 
 1. When the search says **Done**, tap its card.
 2. Tick the jobs you want, or tap **Select all**.
@@ -147,6 +165,7 @@ New searches apply by themselves. A second card named "Apply to ... jobs" appear
 |---|---|
 | Applied | Sent. The site's own confirmation is shown below it. |
 | Finish on company site | Claude could not finish there, for example because the site needs an account or a CAPTCHA. The card says why. Tap **Open job** to finish it yourself. |
+| Waiting to be checked, Being checked | Claude is reading the full posting before it decides. |
 | Waiting for your answer | Claude set this job aside. Answer the question and it applies by itself. |
 | No longer open | The job has closed. |
 | Not applied | It did not work. The reason is shown. |
@@ -158,7 +177,7 @@ If you see **Claude needs an answer**, tap a choice or type your reply. Keep **R
 
 Some company forms need you to agree to a privacy policy. Claude asks you each time, unless you set **Required consent boxes on company forms** to **Tick them for me** in the search.
 
-The Android app sends you a notification. It can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
+The Android app sends you a notification. The web version does not: open it to see questions. A notification can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
 
 ### 5. Run it by itself (optional)
 
@@ -196,13 +215,14 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 | It says the wrong account is signed in | Choose that account, or sign in to the right one on the PC and tap **Continue**. |
 | A session is stuck | Tap **Stop**, then **Run again**. |
 | "No text found in this PDF" | Your resume is a scan. Save it as a PDF from Word or Google Docs. |
+| The web version asks for a code again | The browser cleared its saved data. Open http://127.0.0.1:4718 on the PC and type the new code. |
 | You lost your phone | On the PC, open http://127.0.0.1:4718 and tap **Remove** next to it. |
 
 ## Your privacy
 
 - Your resume, answers and job list are saved in the `data` folder on your PC. They are not uploaded to GitHub.
 - Claude reads your resume and the job pages to do its work, so that information goes to your Claude account's service.
-- Only phones you have paired can use the app.
+- Only devices you have paired can use the app.
 - Never save passwords, OTPs, or ID and bank numbers in the app.
 - To keep a backup, stop the app and copy the `data` folder somewhere safe.
 
@@ -212,8 +232,10 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 - Android app: `cd android`, then `gradlew.bat assembleRelease`. The file is `android/app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key of the PC that built it, so always build updates on the same PC.
 - `npm test`: quick rule checks
 - `node test/starter.mjs`: turning on the server from a phone, without Claude
+- `node test/web.mjs`: pairing and serving the web version, without Claude
+- `node test/pipeline.mjs`: finding, checking and applying at the same time, with a stand-in for Claude
 - `node test/multi.mjs`: one search on several platforms, without Claude
 - `node test/edit.mjs`: editing and deleting, without Claude
 - `node test/e2e.mjs` and `node test/apply.mjs`: full runs with real Claude and Chrome on a fake job site. `apply.mjs` and `control.mjs` contain a browser ID that you must change to your own.
-- Settings (environment variables): `JH_MAX` for sessions at once (default 2), `JH_PORT` for the port (default 4717), `JH_CLAUDE` if Claude Code is not at `%USERPROFILE%\.local\bin\claude.exe`
+- Settings (environment variables): `JH_MAX` for sessions at once (default 3), `JH_PORT` for the port (default 4717), `JH_CLAUDE` if Claude Code is not at `%USERPROFILE%\.local\bin\claude.exe`
 - `node server/main.mjs --lan` serves the app on local Wi-Fi without encryption. Tailscale is safer.

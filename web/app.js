@@ -1,5 +1,6 @@
 const $ = s => document.querySelector(s), main = $('#main');
 const inApp = navigator.userAgent.includes('JobHunterApp/2'); // the Android app, with its own status screen
+const ios = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1), onPc = location.hostname === '127.0.0.1';
 let token = localStorage.token, state = null, last = '', busy = false;
 // Builds elements with text only, so page text from job sites can never become HTML.
 const h = (tag, props = {}, ...kids) => {
@@ -9,11 +10,11 @@ const h = (tag, props = {}, ...kids) => {
 };
 const say = t => { $('#notice').textContent = t || ''; $('#notice').hidden = !t; };
 async function api(path, method = 'GET', data, headers = {}) {
-  let r; try { r = await fetch('/api' + path, { method, headers: { authorization: 'Bearer ' + token, ...headers }, body: data instanceof Blob ? data : data && JSON.stringify(data) }); }
+  let r; try { r = await fetch('/api' + path, { method, signal: method === 'GET' ? AbortSignal.timeout(15000) : undefined, headers: { authorization: 'Bearer ' + token, ...headers }, body: data instanceof Blob ? data : data && JSON.stringify(data) }); }
   catch { throw new Error('The PC cannot be reached. Check that it is on and connected.'); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== '/pair') { localStorage.removeItem('token'); token = null; last = ''; view(); }
-  if (r.status === 502) throw new Error(inApp ? 'Job Hunter is not running on the PC. Tap Status to turn it on.' : 'Job Hunter is not running on the PC. Start it there.');
+  if (r.status >= 502 && !j.error) throw new Error('Job Hunter is not running on the PC. Open Status to turn it on.');
   if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j;
 }
 const act = (label, fn, cls = '') => h('button', { className: cls, type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; try { say(''); await fn(); document.activeElement?.blur(); last = ''; await refresh(); } catch (x) { say(x.message); } finally { b.disabled = false; } } }, label);
@@ -24,7 +25,7 @@ const edit = (kind, id) => h('a', { className: 'btn', href: `#change/${kind}/${i
 const names = { queued: 'Queued', running: 'Running', needs_you: 'Needs you', done: 'Done', stopped: 'Stopped', failed: 'Failed' };
 const when = t => t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
 const active = s => s.status === 'running' || s.status === 'queued';
-const counts = s => s.kind === 'followup' ? `${s.jobs} messaged` : s.kind === 'lookup' ? `${s.jobs} new` : s.kind === 'apply' ? `${s.jobs} applied` : `${s.jobs} job${s.jobs === 1 ? '' : 's'}`;
+const counts = s => s.kind === 'followup' ? `${s.jobs} messaged` : s.kind === 'lookup' ? `${s.jobs} new` : s.kind === 'apply' ? `${s.jobs} applied` : s.kind === 'check' ? `${s.jobs} checked` : `${s.jobs} job${s.jobs === 1 ? '' : 's'}`;
 const sessionCard = s => h('div', { className: 'card tap', onclick: e => { if (!e.target.closest('button,a,input,label')) location.hash = 'session/' + s.id; } }, h('div', { className: 'top' }, h('h3', {}, h('a', { href: '#session/' + s.id }, s.title)), h('span', { className: 'status ' + s.status }, names[s.status])),
   h('p', {}, s.step), h('p', { className: 'dim' }, `${when(s.created)} · ${counts(s)}${{ schedule: ' · scheduled', auto: ' · automatic' }[s.trigger] || ''}`), sessionButtons(s));
 const sessionButtons = s => h('div', { className: 'row' }, active(s) ? act('Stop', () => api(`/sessions/${s.id}/stop`, 'POST'), 'bad') : null, s.status === 'needs_you' ? act('Continue', () => api(`/sessions/${s.id}/continue`, 'POST'), 'go') : null,
@@ -46,6 +47,40 @@ const questionCard = q => {
 };
 const questions = list => list.length ? [h('h2', {}, 'Claude needs an answer'), list.map(questionCard)] : [];
 const platformName = id => state.platforms.find(p => p.id === id)?.name || id;
+// Status, for browsers. The Android app has its own.
+let link = null, starting = false; // link: 'on', 'off' (can be turned on from here), 'manual' (off, no helper) or 'away'
+const onStatus = () => location.hash === '#status';
+async function check() {
+  const ask = p => fetch(p, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(8000) });
+  try {
+    const r = await ask('/api/alerts?since=' + Date.now());
+    if (r.status === 401) { localStorage.removeItem('token'); token = null; last = ''; }
+    else if (r.status < 502) link = 'on';
+    else link = await ask('/starter/status').then(async x => x.ok && (await x.json()).starter ? 'off' : 'manual').catch(() => 'manual');
+  } catch { link = onPc ? 'manual' : 'away'; }
+  if (onStatus()) await view();
+}
+async function turnOn() {
+  starting = true; last = ''; view();
+  try {
+    const r = await fetch('/starter/start', { method: 'POST', headers: { authorization: 'Bearer ' + token }, body: '{}' }).catch(() => { throw new Error('The PC cannot be reached. Check that it is on and connected.'); });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Job Hunter did not start. Start it on the PC.');
+  } finally { starting = false; last = ''; }
+}
+const statusView = () => {
+  const row = (name, text, cls) => h('div', { className: 'card' }, h('p', { className: 'dim' }, name), h('p', { className: 'state ' + cls }, text));
+  return [h('h2', {}, 'Status'), row('Your PC', !link ? 'Checking' : link === 'away' ? 'Cannot be reached' : 'On and connected', !link ? 'dim' : link === 'away' ? 'failed' : 'running'),
+    row('Job Hunter on the PC', starting ? 'Turning on' : { on: 'On', off: 'Off', manual: 'Off', away: 'Not known' }[link] || 'Checking', starting || !link || link === 'away' ? 'dim' : link === 'on' ? 'running' : 'failed'),
+    link === 'away' ? h('p', {}, 'Check that Tailscale is on, on this device and on the PC, and that the PC is awake.') : null, link === 'manual' ? h('p', {}, 'Start it on the PC: open PowerShell in the job-hunter folder and type npm.cmd start.') : null,
+    h('div', { className: 'row' }, link === 'off' && !starting ? act('Turn on Job Hunter', turnOn, 'go') : null, link === 'on' && !starting ? h('a', { className: 'btn go', href: '#sessions' }, 'Open Job Hunter') : null)];
+};
+// A home screen app on iPhone does not share Safari's pairing, and a computer has no QR scanner, so the code can also be typed.
+const pairView = () => {
+  const box = h('input', { id: 'code', autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, placeholder: 'ABCD-EFGH' });
+  const go = h('form', { onsubmit: e => { e.preventDefault(); const v = box.value.trim(); if (v) pair(/#pair=(\w+)/.exec(v)?.[1] || v); } }, h('label', { htmlFor: 'code' }, 'Code from the PC'), box, h('div', { className: 'row' }, h('button', { className: 'go', type: 'submit' }, 'Connect')));
+  return [h('h2', {}, 'Connect to your PC'), ios && !navigator.standalone ? h('p', {}, 'On iPhone and iPad, first add this page to your Home Screen: tap Share, then Add to Home Screen. Open it from there, then type the code.') : null,
+    h('p', {}, 'On the PC, open http://127.0.0.1:4718 and type the code it shows.'), go];
+};
 const views = {
   sessions() {
     const on = state.sessions.filter(s => active(s) || s.status === 'needs_you'), off = state.sessions.filter(s => !on.includes(s));
@@ -64,7 +99,7 @@ const views = {
   searches: () => [h('div', { className: 'row' }, h('a', { className: 'btn go', href: '#edit/new' }, 'New search')), state.searches.length ? state.searches.map(s => h('div', { className: 'card' }, h('h3', {}, s.domain),
     h('p', {}, [s.accounts.map(a => platformName(a.platform)).join(', '), s.modes.join(', '), s.location].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `${[...new Set(s.accounts.map(a => a.email))].join(', ')} · ${s.browser_name} · ${s.resume_name}`), h('p', { className: 'dim' }, sched(s) + (s.auto_apply ? (s.auto_apply > 1 ? ` · applies automatically from ${s.auto_apply}%` : ' · applies automatically') : '')),
     h('div', { className: 'row' }, act('Start', async () => { await api(`/searches/${s.id}/start`, 'POST'); location.hash = 'sessions'; }, 'go'), h('a', { className: 'btn', href: '#edit/' + s.id }, 'Edit')))) : h('p', { className: 'dim' }, 'No saved searches yet.')],
-  setup: () => [h('h2', {}, 'Resumes'), state.resumes.map(r => h('div', { className: 'card top' }, h('span', {}, r.name), edit('resume', r.id))),
+  setup: () => [ios && !navigator.standalone && !inApp ? h('p', { className: 'dim' }, 'To use this like an app, tap Share, then Add to Home Screen. Open it from there and type a new code from the PC.') : null, h('h2', {}, 'Resumes'), state.resumes.map(r => h('div', { className: 'card top' }, h('span', {}, r.name), edit('resume', r.id))),
     h('label', { htmlFor: 'pdf' }, 'Add a resume PDF'), h('input', { id: 'pdf', type: 'file', accept: 'application/pdf', onchange: async e => { const f = e.target.files[0]; if (!f) return; try { say(''); await api('/resumes', 'POST', f, { 'x-name': encodeURIComponent(f.name) }); last = ''; await refresh(); } catch (x) { say(x.message); } } }),
     h('h2', {}, 'My details'), h('p', { className: 'dim' }, 'Used when your resume does not have the answer, such as notice period or expected salary. They are kept separately for each email found in your resumes.'),
     detailGroups().map(([o, list]) => [h('h3', { className: 'group' }, ownerName(o)), owners().includes(o) ? null : h('p', { className: 'dim' }, 'Not in use: no resume has this email now.'), list.map(d => h('div', { className: 'card top' }, h('div', {}, d.question, h('p', { className: 'dim' }, d.answer)), edit('detail', d.id)))]),
@@ -79,7 +114,7 @@ const views = {
     const opt = (list, v) => list.map(([a, b, off]) => h('option', { value: a, selected: String(a) === String(v ?? ''), disabled: !!off }, b));
     const hours = h('div', {}, field('hours', 'Repeat every (hours)', h('input', { type: 'number', min: 1, max: 168, value: s.sched_kind === 'every' ? s.sched_value : 4 }))), time = h('div', {}, field('time', 'Time', h('input', { type: 'time', value: s.sched_kind === 'daily' ? s.sched_value : '21:00' })));
     const kind = h('select', {}, opt([['none', 'Only when I start it'], ['every', 'Every few hours'], ['daily', 'Every day at a time']], s.sched_kind)), show = () => { hours.hidden = kind.value !== 'every'; time.hidden = kind.value !== 'daily'; };
-    const min = h('div', {}, field('min', 'Skip jobs below this match (%)', h('input', { type: 'number', min: 1, max: 100, value: s.auto_apply || 1 })), h('p', { className: 'dim' }, '1 applies to every job it finds. Set 70 to apply only to good matches.')), auto = h('select', {}, opt([['1', 'Apply automatically'], ['0', 'Show me the jobs first']], s.auto_apply ? '1' : '0'));
+    const min = h('div', {}, field('min', 'Skip jobs below this match (%)', h('input', { type: 'number', min: 1, max: 100, value: s.auto_apply || 1 })), h('p', { className: 'dim' }, '1 applies to every job that suits your resume at all. Set 70 to apply only to good matches. On Naukri and LinkedIn, Claude reads the full posting before deciding.')), auto = h('select', {}, opt([['1', 'Apply automatically'], ['0', 'Show me the jobs first']], s.auto_apply ? '1' : '0'));
     auto.onchange = () => { min.hidden = auto.value !== '1'; }; auto.onchange();
     kind.onchange = show; show();
     const save = async start => {
@@ -111,10 +146,10 @@ const itemCard = (i, platform) => h('div', { className: 'card' }, h('div', { cla
 const contactNames = { inviting: 'Sending request', invited: 'Request sent', connected: 'Accepted, message next', messaging: 'Messaging now', messaged: 'Asked for a referral', known: 'Already connected, message them yourself', failed: 'Could not contact', check: 'Check on the site' };
 const contactCard = c => h('div', { className: 'card' }, h('div', { className: 'top' }, h('h3', {}, c.name), h('span', { className: 'status' + (c.status === 'messaged' ? ' running' : '') }, contactNames[c.status] || c.status)), h('p', {}, [c.title, c.company].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, `For ${c.job_title} · ${when(c.messaged_at || c.created)}`), c.note ? h('p', { className: 'dim' }, c.note) : null,
   h('div', { className: 'row' }, h('a', { className: 'btn', href: c.url, target: '_blank', rel: 'noreferrer' }, 'Open profile'), act('Remove', () => api('/contacts/' + c.id, 'DELETE'))));
-const applyNames = { queued: 'Waiting to apply', applying: 'Applying now', applied: 'Applied', external: 'Finish on company site', waiting: 'Waiting for your answer', closed: 'No longer open', failed: 'Not applied', check: 'Check on the site' };
+const applyNames = { review: 'Waiting to be checked', reviewing: 'Being checked', queued: 'Waiting to apply', applying: 'Applying now', applied: 'Applied', external: 'Finish on company site', waiting: 'Waiting for your answer', closed: 'No longer open', failed: 'Not applied', check: 'Check on the site' };
 const canPick = j => ['', 'failed', 'check', 'external', 'waiting'].includes(j.apply_status);
 const jobCard = (j, pick) => h('div', { className: 'card' }, h('div', { className: 'top' }, pick && canPick(j) ? h('label', { className: 'pick' }, h('input', { type: 'checkbox', checked: picked.has(j.id), onchange: e => { e.target.checked ? picked.add(j.id) : picked.delete(j.id); redraw(); } }), h('h3', {}, j.title)) : h('h3', {}, j.title), h('span', { className: 'status' }, j.score + '% match')),
-  j.apply_status ? h('p', { className: 'status ' + ({ applied: 'running', applying: 'running', failed: 'failed' }[j.apply_status] || 'needs_you') }, applyNames[j.apply_status] + (j.applied_at ? ' · ' + when(j.applied_at) : '')) : null, j.apply_note ? h('p', { className: 'dim' }, j.apply_note) : null,
+  j.apply_status ? h('p', { className: 'status ' + ({ applied: 'running', applying: 'running', review: '', reviewing: 'running', queued: '', failed: 'failed' }[j.apply_status] ?? 'needs_you') }, applyNames[j.apply_status] + (j.applied_at ? ' · ' + when(j.applied_at) : '')) : null, j.apply_note ? h('p', { className: 'dim' }, j.apply_note) : null,
   h('p', {}, [j.company, j.location, j.mode].filter(Boolean).join(' · ')), h('p', { className: 'dim' }, j.why), j.hr_email ? h('p', {}, 'HR: ' + j.hr_email) : null, h('div', { className: 'row' }, h('a', { className: 'btn' + (j.apply_status === 'external' ? ' go' : ''), href: j.url, target: '_blank', rel: 'noreferrer' }, 'Open job'), pick && canPick(j) ? act('Apply', async () => { const r = await api(`/sessions/${pick}/apply`, 'POST', { jobs: [j.id] }); picked.delete(j.id); location.hash = 'session/' + r.id; }) : null, edit('job', j.id)));
 const sessionView = s => {
   const open = s.can_apply && !active(s) ? s.jobs.filter(canPick) : [], fresh = open.filter(j => j.apply_status !== 'external'), chosen = open.filter(j => picked.has(j.id));
@@ -122,7 +157,7 @@ const sessionView = s => {
   const bar = open.length ? h('div', { className: 'row bar' }, act(`Apply to ${chosen.length} selected`, async () => { if (!chosen.length) throw new Error('Tick at least one job first'); const r = await api(`/sessions/${s.id}/apply`, 'POST', { jobs: chosen.map(j => j.id) }); picked.clear(); location.hash = 'session/' + r.id; }, 'go'),
     h('button', { type: 'button', onclick: () => { chosen.length ? open.forEach(j => picked.delete(j.id)) : (fresh.length ? fresh : open).forEach(j => picked.add(j.id)); redraw(); } }, chosen.length ? 'Clear all' : `Select all (${(fresh.length ? fresh : open).length})`)) : null;
   const people = s.contacts.length ? [h('h2', {}, `People (${s.contacts.length})`), s.contacts.map(contactCard)] : [];
-  const found = s.kind === 'followup' ? [people.length ? people : h('p', { className: 'dim' }, 'Nobody new has accepted yet.')] : s.kind === 'lookup' ? [h('h2', {}, `Found (${s.items.length})`), s.items.map(i => itemCard(i, state.platforms.find(p => p.id === i.platform)?.name))] : [h('h2', {}, s.kind === 'apply' ? `Jobs (${s.jobs.length})` : `Jobs found (${s.jobs.length})`), bar, s.jobs.map(j => jobCard(j, open.length ? s.id : 0)), people];
+  const found = s.kind === 'followup' ? [people.length ? people : h('p', { className: 'dim' }, 'Nobody new has accepted yet.')] : s.kind === 'lookup' ? [h('h2', {}, `Found (${s.items.length})`), s.items.map(i => itemCard(i, state.platforms.find(p => p.id === i.platform)?.name))] : [h('h2', {}, s.kind === 'apply' || s.kind === 'check' ? `Jobs (${s.jobs.length})` : `Jobs found (${s.jobs.length})`), bar, s.jobs.map(j => jobCard(j, open.length ? s.id : 0)), people];
   return [h('h2', {}, s.title), h('p', { className: 'status ' + s.status }, names[s.status]), h('p', {}, s.step), ...questions(state.questions.filter(q => q.session_id === s.id)), sessionButtons(s), ...(active(s) ? [...activity, ...found] : [...found, ...activity])];
 };
 
@@ -171,8 +206,15 @@ async function changeView(kind, id) {
   return missing;
 }
 async function view(force) {
-  $('#nav').hidden = !token;
-  if (!token) return main.replaceChildren(h('p', {}, 'Open the pairing page on the PC and scan its QR code with this phone.'), navigator.userAgent.includes('JobHunterApp') ? h('div', { className: 'row' }, h('a', { className: 'btn go', href: 'jobhunter://connect' }, 'Connect again')) : '');
+  $('#nav').hidden = $('#status').hidden = !token;
+  if (!token) {
+    if (navigator.userAgent.includes('JobHunterApp')) return main.replaceChildren(h('p', {}, 'Open the pairing page on the PC and scan its QR code with this phone.'), h('div', { className: 'row' }, h('a', { className: 'btn go', href: 'jobhunter://connect' }, 'Connect again')));
+    if (!$('#code')) main.replaceChildren(...pairView().filter(Boolean)); return; // keeps a half-typed code
+  }
+  if (onStatus()) {
+    for (const a of $('#nav').children) a.removeAttribute('aria-current');
+    const now = 'status' + link + starting; if (now !== last) { last = now; main.replaceChildren(...statusView().filter(Boolean)); } return;
+  }
   if (!state) return main.replaceChildren(h('p', { className: 'dim' }, 'Loading from the PC'));
   const at = location.hash, [name, id, key] = (location.hash.slice(1) || 'sessions').split('/');
   for (const a of $('#nav').children) { const on = a.hash.slice(1) === ({ session: 'sessions', edit: 'searches', applied: 'sessions', change: { resume: 'setup', outreach: 'setup', browser: 'setup', detail: 'setup' }[id] || 'sessions' }[name] || name); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); }
@@ -187,12 +229,24 @@ async function view(force) {
   const now = JSON.stringify([name, id, s || done || state, s && state.questions, picked.size, Object.keys(armed).filter(k => armed[k] > Date.now())]); if (now === last) return; last = now;
   main.replaceChildren(...[s ? sessionView(s) : done ? [h('h2', {}, `Applied jobs (${done.length})`), done.map(j => jobCard(j))] : (views[name] || views.sessions)(id)].flat(Infinity).filter(Boolean));
 }
-async function refresh() { if (!token || busy) return; busy = true; try { state = { contacts: [], outreach: [], ...await api('/state') }; await view(); } finally { busy = false; } }
-const poll = async () => { if (!document.hidden) try { await refresh(); if ($('#notice').dataset.net) { say(''); delete $('#notice').dataset.net; } } catch (e) { say(e.message); $('#notice').dataset.net = 1; } setTimeout(poll, 3000); };
-addEventListener('hashchange', async () => { const c = /^#pair=(\w+)$/.exec(location.hash); if (c) return pair(c[1]); last = ''; say(''); scrollTo(0, 0); await view(true).catch(e => say(e.message)); });
-async function pair(code) {
-  history.replaceState(null, '', '/');
-  try { const r = await api('/pair', 'POST', { code, name: /Android[^;)]*(; [^;)]+)?/.exec(navigator.userAgent)?.[0] || navigator.platform || 'Phone' }); token = localStorage.token = r.token; last = ''; view(); await refresh(); } catch (e) { say(e.message); view(); }
+async function refresh() {
+  if (!token || busy) return; busy = true;
+  try {
+    if (onStatus()) { if (!starting) await check(); return; }
+    try { state = { contacts: [], outreach: [], ...await api('/state') }; } catch (e) { if (state || !token || inApp) throw e; location.hash = 'status'; return; } // nothing to show yet: say what is off
+    await view();
+  } finally { busy = false; }
 }
-if (inApp) $('#status').hidden = false;
+const poll = async () => { if (!document.hidden) try { await refresh(); if ($('#notice').dataset.net) { say(''); delete $('#notice').dataset.net; } } catch (e) { say(e.message); $('#notice').dataset.net = 1; } setTimeout(poll, 3000); };
+addEventListener('hashchange', async () => { const c = /^#pair=(\w+)$/.exec(location.hash); if (c) return pair(c[1]); last = ''; link = null; say(''); scrollTo(0, 0); await view(true).catch(e => say(e.message)); refresh().catch(() => {}); });
+const deviceName = () => {
+  const ua = navigator.userAgent, kind = /Android[^;)]*(; [^;)]+)?/.exec(ua)?.[0] || /iPhone/.exec(ua)?.[0] || (ios ? 'iPad' : /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'Mac' : 'Device');
+  return `${kind}, ${navigator.standalone ? 'Home Screen' : /Edg/.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'browser'}`;
+};
+async function pair(code) {
+  say(''); history.replaceState(null, '', '/');
+  try { const r = await api('/pair', 'POST', { code, name: deviceName() }); token = localStorage.token = r.token; last = ''; view(); await refresh(); } catch (e) { say(e.message); view(); }
+}
+if (inApp) $('#status').href = 'jobhunter://status';
+else navigator.serviceWorker?.register('/sw.js').catch(() => {}); // not in the Android app, which watches for the PC's own error
 const c = /^#pair=(\w+)$/.exec(location.hash); if (c) await pair(c[1]); else view(); poll();

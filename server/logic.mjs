@@ -8,7 +8,7 @@ export const PLATFORMS = {
     applyHint: '"Easy Apply" is a form in steps on LinkedIn: go through Next, Review and Submit, attach the resume given below, and untick "Follow company". A plain "Apply" button opens the company site; a "Continue applying" pop-up may come first.',
     reach: { person: /^\/in\/([^/]+)/, open: /^\/(search\/results\/people|company|in)\//, act: /^\/preload\//, chat: /^\/messaging\//, connections: 'https://www.linkedin.com/mynetwork/invite-connect/connections/', find: 'https://www.linkedin.com/search/results/people/?keywords=' },
     inbox: 'Open https://www.linkedin.com/notifications/ , then https://www.linkedin.com/mynetwork/invitation-manager/received/ for connection requests, then https://www.linkedin.com/messaging/ for the message list.' },
-  indeed: { name: 'Indeed', hosts: ['indeed.com'], profile: 'https://profile.indeed.com/', ready: true, apply: true, lookup: true,
+  indeed: { name: 'Indeed', hosts: ['indeed.com'], profile: 'https://profile.indeed.com/', ready: true, apply: true, lookup: true, noCheck: true, // opening many job pages brings up its security check
     search: 'Use https://in.indeed.com/jobs?q=...&l=...&sort=date (l=remote for remote jobs, empty for anywhere; start=10, 20 for more pages). Report each job as https://in.indeed.com/viewjob?jk=<id>, with the jk from its link in the results.',
     applyHint: '"Easily apply" or "Apply now" opens a form in steps on smartapply.indeed.com: go through Continue, choose the resume given below, review and submit. "Apply on company site" opens the company site. Never open Indeed\'s account settings; they ask for a code.',
     inbox: 'Open https://messages.indeed.com/conversations for the message list, then https://in.indeed.com/notifications . Never accept updated terms; if a pop-up about them hides the page, call report_needs_user.' },
@@ -99,7 +99,7 @@ export function guard(state, tool, input) {
     if (!state.verified) return `First open ${state.checkUrl} to prove this browser is on this PC`;
     if (state.kind === 'followup') return [state.platform.profile, state.platform.reach.connections, state.person?.url].includes(input.url) ? null : 'Only the profile page, the connections list and the current person may be opened';
     if (state.reach) return pathOn(input.url, state.platform, state.platform.reach.open) ? null : 'Now only people search, company and profile pages may be opened';
-    if (state.kind === 'apply') return input.url === state.platform.profile || (state.job && (input.url === state.job.url || onSite(input.url, state))) ? null : 'Only the profile page, the current job and its company site may be opened';
+    if (state.kind === 'apply' || state.kind === 'check') return input.url === state.platform.profile || (state.job && (input.url === state.job.url || onSite(input.url, state))) ? null : 'Only the profile page, the current job and its company site may be opened';
     return onPlatform(input.url, state.platform) ? null : 'This session may only open pages on its own platform';
   }
   return null;
@@ -142,6 +142,7 @@ export function cleanItem(a, platform) {
   let url = ''; try { const u = new URL(a.url, platform.origin || platform.profile).href; if (s(a.url, 2000) && onPlatform(u, platform)) url = u; } catch {}
   return { kind: ['notification', 'connection', 'message', 'invite'].includes(a.kind) ? a.kind : 'notification', who: s(a.who, 120), text, when_text: s(a.when, 40), url, unread: a.unread === true ? 1 : 0 };
 }
+export const CHECK_RESULTS = ['open', 'closed', 'already_applied'];
 export const APPLY_RESULTS = ['applied', 'already_applied', 'external', 'closed', 'failed'];
 
 export const R = 'mcp__jobhunter__';
@@ -153,7 +154,8 @@ export const REPORT_TOOLS = [
     score: { type: 'number', description: '0-100 fit against the resume' }, why: { type: 'string', description: 'One short sentence' }, hr_email: { type: 'string', description: 'Only if printed in the post, else empty' } }, ['url', 'title', 'company', 'score', 'why']) },
   { name: 'report_item', description: 'Lookup sessions: save one notification, connection request, message or job invite. Call once per item.', inputSchema: obj({ kind: { type: 'string', enum: ['notification', 'connection', 'message', 'invite'] }, who: { type: 'string', description: 'Person or company' },
     text: { type: 'string', description: 'What it says, short' }, when: { type: 'string', description: 'Time as shown' }, url: { type: 'string', description: 'Its link on the platform, if any' }, unread: { type: 'boolean' } }, ['kind', 'who', 'text', 'unread']) },
-  { name: 'next_job', description: 'Apply sessions: get the next job the user approved.', inputSchema: obj({}, []) },
+  { name: 'next_job', description: 'Apply and check sessions: get the next job. It waits while others are still being found; if it says none is ready yet, call it again.', inputSchema: obj({}, []) },
+  { name: 'report_check', description: 'Check sessions: record what the full job page says about the current job.', inputSchema: obj({ result: { type: 'string', enum: CHECK_RESULTS }, score: { type: 'number', description: '0-100 fit of the full posting against the resume' }, why: { type: 'string', description: 'One short sentence' } }, ['result', 'score', 'why']) },
   { name: 'open_company_site', description: "Apply sessions: after this job's own button opened the company's site in a tab, call this with that tab's exact address to be allowed to work there. Call again if the site moves you to another domain.", inputSchema: obj({ url: str }, ['url']) },
   { name: 'report_application', description: 'Apply sessions: record the result for the current job. applied needs the confirmation words shown on the page. external = the user must finish it on the company site, for example because it needs an account or a CAPTCHA.', inputSchema: obj({ result: { type: 'string', enum: APPLY_RESULTS }, note: { type: 'string', description: 'For applied, the exact confirmation text. Otherwise the reason.' } }, ['result', 'note']) },
   { name: 'add_contact', description: 'Apply sessions, only after report_application asks for it: choose one person at this company to connect with. Call before clicking anything on their page.', inputSchema: obj({ name: str, url: { type: 'string', description: 'Their profile link' }, role: { type: 'string', enum: ['hr', 'manager'] }, title: { type: 'string', description: 'Their job title as shown' } }, ['name', 'url', 'role', 'title']) },

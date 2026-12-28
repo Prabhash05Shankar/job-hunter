@@ -48,7 +48,8 @@ Stop ends only that session's worker. Results are kept. An application interrupt
 
 ## Parallel sessions
 
-- Up to 2 sessions run at once; more wait in a queue.
+- Up to 3 sessions run at once; more wait in a queue.
+- Automatic applying is a line of sessions: search, check (reads each full posting, collects missing details), apply. Each hands jobs on at once and the next one waits while the one before it still runs. Indeed has no check session, because many page views trigger its security check.
 - Tested: sessions in different browsers, and two in the same browser and account, each in its own tab.
 - Applying in parallel on one account is not tested; decide when applying is built.
 

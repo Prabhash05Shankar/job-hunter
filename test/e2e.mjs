@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import os from 'node:os'; import path from 'node:path';
 const PORT = 4817, base = `http://127.0.0.1:${PORT}`, adm = `http://127.0.0.1:${PORT + 1}`;
 const DIR = mkdtempSync(path.join(os.tmpdir(), 'jh-'));
-const srv = spawn(process.execPath, ['server/main.mjs'], { env: { ...process.env, JH_PORT: PORT, JH_TEST: '1', JH_WAIT: 6000, JH_NOTE: "For this run, before searching you need the user's notice period and their current city to judge fit. Mention both in the report_done summary.", JH_URL: base, JH_DATA: DIR }, stdio: ['ignore', 'pipe', 'inherit'] });
+const srv = spawn(process.execPath, ['server/main.mjs'], { env: { ...process.env, JH_PORT: PORT, JH_TEST: '1', JH_MAX: 2, JH_WAIT: 6000, JH_NOTE: "For this run, before searching you need the user's notice period and their current city to judge fit. Mention both in the report_done summary.", JH_URL: base, JH_DATA: DIR }, stdio: ['ignore', 'pipe', 'inherit'] });
 await new Promise(r => srv.stdout.once('data', r));
 let token; const api = async (p, method = 'GET', b, hd = {}) => { const r = await fetch(base + '/api' + p, { method, headers: { authorization: 'Bearer ' + token, ...hd }, body: b instanceof Buffer ? b : b && JSON.stringify(b) }); return { ...(await r.json()), status: r.status }; };
 const ok = (n, v) => { console.log(v ? 'ok  ' : 'FAIL', n); if (!v) process.exitCode = 1; };

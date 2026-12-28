@@ -62,6 +62,12 @@ test('secrets are never asked, emails are read from resumes', () => {
   assert.equal(emailIn('Name | Dev.One@Mail.com | +91'), 'dev.one@mail.com'); assert.equal(emailIn('none'), '');
 });
 test('reporting tools', async () => {
-  assert.equal(await mcp({ method: 'notifications/initialized' }), null); assert.equal((await mcp({ id: 1, method: 'tools/list' })).result.tools.length, 16);
+  assert.equal(await mcp({ method: 'notifications/initialized' }), null); assert.equal((await mcp({ id: 1, method: 'tools/list' })).result.tools.length, 17);
   assert.equal((await mcp({ id: 1, method: 'tools/call', params: { name: 'x' } }, () => ({ error: true, text: 'no' }))).result.isError, true);
+});
+test('check session', () => {
+  const job = { url: 'https://www.naukri.com/job-1' }, st = { kind: 'check', browserId: 'b', platform: PLATFORMS.naukri, tabs: { 1: job.url }, selected: true, verified: true, account: true, checkUrl: 'x', job };
+  const go = url => guard(st, C + 'navigate', { url });
+  assert.equal(go(job.url), null); assert.equal(go(PLATFORMS.naukri.profile), null); assert.ok(go('https://www.naukri.com/job-2')); assert.ok(go('https://example.com'));
+  for (const t of ['computer', 'form_input', 'file_upload']) assert.ok(guard(st, C + t, { tabId: 1 })); assert.ok(guard(st, 'Read', { file_path: 'cv.pdf' }));
 });
