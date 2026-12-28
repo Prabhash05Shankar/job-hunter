@@ -246,8 +246,11 @@ async function admin(req, res) {
   if (process.env.JH_TEST && m === 'GET' && p.startsWith('/mock/')) { const { mock } = await import('../test/mock-site.mjs'); return send(res, 200, mock(new URL(req.url, 'http://x')), 'text/html'); }
   fail(404, 'Not found');
 }
-W.recover();
-http.createServer(serve(admin)).listen(ADMIN, '127.0.0.1');
-http.createServer(serve(api)).listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => { console.log(`Job Hunter is running. Pair a phone: ${adminBase}`); W.pump(); });
-setInterval(() => { try { W.tick(); } catch (e) { console.error(e); } }, 15e3);
+// Takes the port before touching any session, so a second start cannot disturb the one already running.
+const busy = e => { console.error(e.code === 'EADDRINUSE' ? `Job Hunter is already running on this PC. Pair a phone: ${adminBase}` : e); process.exit(1); };
+http.createServer(serve(api)).on('error', busy).listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
+  W.recover();
+  http.createServer(serve(admin)).on('error', busy).listen(ADMIN, '127.0.0.1', () => { console.log(`Job Hunter is running. Pair a phone: ${adminBase}`); W.pump(); });
+  setInterval(() => { try { W.tick(); } catch (e) { console.error(e); } }, 15e3);
+});
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { W.stopAll(); setTimeout(() => process.exit(0), 1500); });

@@ -1,4 +1,5 @@
 const $ = s => document.querySelector(s), main = $('#main');
+const inApp = navigator.userAgent.includes('JobHunterApp/2'); // the Android app, with its own status screen
 let token = localStorage.token, state = null, last = '', busy = false;
 // Builds elements with text only, so page text from job sites can never become HTML.
 const h = (tag, props = {}, ...kids) => {
@@ -12,7 +13,7 @@ async function api(path, method = 'GET', data, headers = {}) {
   catch { throw new Error('The PC cannot be reached. Check that it is on and connected.'); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== '/pair') { localStorage.removeItem('token'); token = null; last = ''; view(); }
-  if (r.status === 502) throw new Error('Job Hunter is not running on the PC. Start it there.');
+  if (r.status === 502) throw new Error(inApp ? 'Job Hunter is not running on the PC. Tap Status to turn it on.' : 'Job Hunter is not running on the PC. Start it there.');
   if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j;
 }
 const act = (label, fn, cls = '') => h('button', { className: cls, type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; try { say(''); await fn(); document.activeElement?.blur(); last = ''; await refresh(); } catch (x) { say(x.message); } finally { b.disabled = false; } } }, label);
@@ -184,4 +185,5 @@ async function pair(code) {
   history.replaceState(null, '', '/');
   try { const r = await api('/pair', 'POST', { code, name: /Android[^;)]*(; [^;)]+)?/.exec(navigator.userAgent)?.[0] || navigator.platform || 'Phone' }); token = localStorage.token = r.token; last = ''; view(); await refresh(); } catch (e) { say(e.message); view(); }
 }
+if (inApp) $('#status').hidden = false;
 const c = /^#pair=(\w+)$/.exec(location.hash); if (c) await pair(c[1]); else view(); poll();

@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "node server/main.mjs",
+    "phone-start": "node server/starter.mjs install",
+    "phone-start:remove": "node server/starter.mjs uninstall",
     "test": "node --test test/unit.test.mjs"
   },
   "dependencies": {

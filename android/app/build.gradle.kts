@@ -10,8 +10,8 @@ android {
         applicationId = "com.jobhunter.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
     buildTypes {
         // Personal use: signed with this PC's debug key, so it installs directly. A store release needs its own key.

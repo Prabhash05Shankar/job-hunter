@@ -1,2 +1,2 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources><color name="bg">#F4F6F5</color><color name="ink">#16211D</color><color name="dim">#56645E</color><color name="go">#17594A</color><color name="on_go">#FFFFFF</color><color name="brand">#17594A</color></resources>
+<resources><color name="bg">#F4F6F5</color><color name="ink">#16211D</color><color name="dim">#56645E</color><color name="go">#17594A</color><color name="on_go">#FFFFFF</color><color name="bad">#A3271D</color><color name="brand">#17594A</color></resources>

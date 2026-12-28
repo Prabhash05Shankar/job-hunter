@@ -73,13 +73,27 @@ This is a private project, so GitHub may ask you to sign in. The owner must have
 
    If it shows a link, open it, approve, and run the line again. If it offers **Funnel**, leave that off, because it would make your app public.
 
-### Step 5: Sign in to Naukri
+### Step 5: Let your phone turn on Job Hunter (optional, Android app only)
+
+In PowerShell, in the job-hunter folder, type:
+
+```
+npm.cmd run phone-start
+```
+
+This adds a small helper that starts by itself when you sign in to Windows. All it can do is turn on Job Hunter, and only for phones you have paired. Run the line again if you move the job-hunter folder. To remove the helper, type `npm.cmd run phone-start:remove`.
+
+### Step 6: Sign in to Naukri
 
 Open Naukri in Chrome on your PC and sign in yourself. Job Hunter never asks for your password and never saves it.
 
 ## Start it
 
 You do this each time you restart your PC.
+
+**From your phone,** if you did step 5: sign in to Windows on the PC, then open the Job Hunter app. If Job Hunter is off, the **Status** screen opens. Tap **Turn on Job Hunter**, then **Work from phone**. Chrome must also be open on the PC. The phone cannot wake a PC that is off or asleep.
+
+**On the PC:**
 
 1. Open PowerShell, go to the job-hunter folder, and type:
 
@@ -173,7 +187,8 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 
 | Problem | What to do |
 |---|---|
-| The app does not open on your phone | Check that the PC is on, the PowerShell window is still open, and Tailscale is on in your phone. |
+| The app does not open on your phone | The **Status** screen shows which part is off: Tailscale on the phone, the PC, or Job Hunter. You can also open it with the **Status** button at the top of the app. |
+| **Turn on Job Hunter** does not work | On the PC, look at the end of `data/server.log` in the job-hunter folder. |
 | "No connected Chrome was found" | Open Chrome on the PC and check that the Claude extension is signed in. |
 | "Needs you" | Open the card and read the message. Usually you need to sign in or solve a CAPTCHA on the PC. Then tap **Continue**. |
 | It says the wrong account is signed in | Choose that account, or sign in to the right one on the PC and tap **Continue**. |
@@ -194,6 +209,7 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 - How it is designed: [docs/WORKFLOW.md](docs/WORKFLOW.md)
 - Android app: `cd android`, then `gradlew.bat assembleRelease`. The file is `android/app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key of the PC that built it, so always build updates on the same PC.
 - `npm test`: quick rule checks
+- `node test/starter.mjs`: turning on the server from a phone, without Claude
 - `node test/edit.mjs`: editing and deleting, without Claude
 - `node test/e2e.mjs` and `node test/apply.mjs`: full runs with real Claude and Chrome on a fake job site. `apply.mjs` and `control.mjs` contain a browser ID that you must change to your own.
 - Settings (environment variables): `JH_MAX` for sessions at once (default 2), `JH_PORT` for the port (default 4717), `JH_CLAUDE` if Claude Code is not at `%USERPROFILE%\.local\bin\claude.exe`
