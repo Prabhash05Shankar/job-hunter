@@ -15,6 +15,13 @@ Status 2026-12-27: proof test passed; step 1 (PC server + phone web app, Naukri 
 - The PC must be on, awake and signed in to Windows. Runs use the Claude plan's allowance.
 - Phone and PC pair once by QR code (see "Multiple PCs"). Same Wi-Fi first; a private VPN such as Tailscale later for use away from home.
 
+## On the PC itself
+
+- `server/open.mjs` is what the desktop icon runs: it starts the server if it is off, then shows the page in its own Chrome window.
+- The page at 127.0.0.1 gets its pairing code from the PC-only port, so nobody types one. Phones and other computers cannot reach that port.
+- Notifications come from the server through Windows, so they work with the window closed.
+- Turning off, and starting with Windows, can only be changed on the PC.
+
 ## Main flow
 
 1. **Set up a search** in the app.

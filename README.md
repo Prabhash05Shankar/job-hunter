@@ -1,8 +1,12 @@
 # Job Hunter
 
-Job Hunter looks for jobs for you and applies to them. You control it from your phone or any web browser, and your PC does the work.
+Job Hunter looks for jobs for you and applies to them. Your PC does the work, and you control it on that same PC or from your phone.
 
-There are two ways to use it, with the same screens: the **Android app**, or the **web version** on an iPhone, iPad or computer. You can use both at once.
+There are three ways to use it, with the same screens. You can use them at the same time:
+
+- **On the PC itself**, from a desktop icon. No phone and no Tailscale needed. See [Use it on this PC only](#use-it-on-this-pc-only).
+- The **Android app**.
+- The **web version** on an iPhone, iPad or another computer.
 
 **How it works, in short:**
 
@@ -17,7 +21,7 @@ There are two ways to use it, with the same screens: the **Android app**, or the
 | Feature | Naukri | LinkedIn | Indeed |
 |---|---|---|---|
 | Search for jobs | Yes | Yes (new) | Yes (new) |
-| Apply to jobs, on the site or the company's website | Yes | Yes (new, start with a few jobs) | New, not tried on a real job yet: start with one |
+| Apply to jobs, on the site or the company's website | Yes | Yes (new, start with a few jobs) | Yes (new, start with a few jobs) |
 | Connect with HR and managers, and ask for referrals | No | Yes (new, off until you turn it on) | No |
 | Check notifications, connection requests and messages | Yes (new) | Yes (new) | New, not tried yet |
 
@@ -32,10 +36,36 @@ Not ready yet: writing emails to HR.
 ## What you need
 
 - A Windows PC with Google Chrome
-- An Android phone, an iPhone, or just a web browser. The web version has not been tried on a real iPhone yet.
+- Optional: an Android phone, an iPhone or another computer. The web version has not been tried on a real iPhone yet.
 - A paid Claude plan
 - A Naukri, LinkedIn or Indeed account
 - Your resume as a PDF. It must be a normal PDF, not a photo or scan.
+
+## Use it on this PC only
+
+**Set it up once:**
+
+1. Do steps 1, 3 and 6 below. Skip Tailscale, the phone, and steps 2, 4 and 5.
+2. In PowerShell, in the job-hunter folder, type:
+
+   ```
+   npm.cmd run pc-setup
+   ```
+
+   This adds a **Job Hunter** icon to your desktop and Start menu, turns on Windows notifications, and starts Job Hunter by itself when you sign in to Windows.
+3. Double-click **Job Hunter**. A short guide asks for your resume, your details, your Chrome and your first search.
+
+**Every day:**
+
+- **Open it** with the icon. It connects by itself, with no code. Keep Chrome open, and leave the tabs Claude is using alone. You can use the PC for other things.
+- **Questions:** Windows shows a notification when Claude needs you. Click it to go to the question.
+- **Closing the window does not stop Claude.** To stop everything, open **Setup** and choose **Turn off Job Hunter**.
+- If a saved search is due and Chrome is closed, Job Hunter opens Chrome.
+- The PC must be awake. Nothing runs while it is asleep.
+
+To stop it starting with Windows, open **Setup** and look under **This PC**. To remove the icons and notifications, type `npm.cmd run pc-setup:remove`. Run `pc-setup` again if you move the job-hunter folder.
+
+You can add a phone later with steps 2, 4 and 5.
 
 ## Set it up (one time only)
 
@@ -91,7 +121,7 @@ Open Naukri, LinkedIn or Indeed in Chrome on your PC and sign in yourself. If a 
 
 ## Start it
 
-You do this each time you restart your PC.
+If you did `pc-setup`, Job Hunter starts by itself when you sign in to Windows. Otherwise, do this each time you restart your PC.
 
 **From your phone,** if you did step 5: sign in to Windows on the PC, then open Job Hunter. If it is off, the **Status** screen opens. Tap **Turn on Job Hunter**, then **Work from phone** (**Open Job Hunter** in the web version). Chrome must also be open on the PC. The phone cannot wake a PC that is off or asleep.
 
@@ -130,8 +160,8 @@ You only connect each device once.
 
 Open the **Setup** tab on your phone.
 
-- **Add a resume PDF:** choose your resume.
-- **My details:** add things your resume may not say, such as notice period, current salary, expected salary and total experience. This means fewer questions later.
+- **Add a resume PDF:** choose your resume. On the PC you can also drag it in.
+- **My details:** tap **Common details** to fill in the usual questions in one form, or **Add another detail**. Add things your resume may not say, such as notice period, current salary, expected salary and total experience. This means fewer questions later.
   Answers are kept separately for each email found in your resumes. If you add a resume with a different email, Claude asks again and does not use the old answers.
 - **Find browsers:** tap it and wait about 20 seconds. Your Chrome appears in the list. Tap **Edit** to give it a name you will recognise.
 
@@ -177,7 +207,7 @@ If you see **Claude needs an answer**, tap a choice or type your reply. Keep **R
 
 Some company forms need you to agree to a privacy policy. Claude asks you each time, unless you set **Required consent boxes on company forms** to **Tick them for me** in the search.
 
-The Android app sends you a notification. The web version does not: open it to see questions. A notification can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
+The Android app sends you a notification, and so does Windows if you did `pc-setup`. The web version on other devices does not: open it to see questions. A phone notification can take a few minutes to arrive, and up to about 15 minutes or longer for scheduled sessions.
 
 ### 5. Run it by itself (optional)
 
@@ -209,6 +239,8 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 | Problem | What to do |
 |---|---|
 | The app does not open on your phone | The **Status** screen shows which part is off: Tailscale on the phone, the PC, or Job Hunter. You can also open it with the **Status** button at the top of the app. |
+| The **Job Hunter** icon says it did not start | Look at the end of `data/server.log` in the job-hunter folder. |
+| No Windows notifications | In Windows **Settings**, open **System**, then **Notifications**. Turn on Job Hunter there, and turn off Do not disturb. |
 | **Turn on Job Hunter** does not work | On the PC, look at the end of `data/server.log` in the job-hunter folder. |
 | "No connected Chrome was found" | Open Chrome on the PC and check that the Claude extension is signed in. |
 | "Needs you" | Open the card and read the message. Usually you need to sign in or solve a CAPTCHA on the PC. Then tap **Continue**. |
@@ -232,6 +264,7 @@ This is **off** until you turn it on. Save a LinkedIn search first. Then open **
 - Android app: `cd android`, then `gradlew.bat assembleRelease`. The file is `android/app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key of the PC that built it, so always build updates on the same PC.
 - `npm test`: quick rule checks
 - `node test/starter.mjs`: turning on the server from a phone, without Claude
+- `node test/pc.mjs`: using it on the PC itself, without Claude. It adds test icons and removes them again.
 - `node test/web.mjs`: pairing and serving the web version, without Claude
 - `node test/pipeline.mjs`: finding, checking and applying at the same time, with a stand-in for Claude
 - `node test/multi.mjs`: one search on several platforms, without Claude

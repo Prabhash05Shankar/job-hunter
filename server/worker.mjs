@@ -457,6 +457,7 @@ export function answerQuestion(id, answer, remember) {
   if (get('SELECT status FROM sessions WHERE id=?', q.session_id).status === 'needs_you') resumeSession(q.session_id); // it had paused while waiting
   return true;
 }
+export const due = (now = Date.now()) => !!get('SELECT 1 FROM searches WHERE next_run IS NOT NULL AND next_run<=?', now);
 export function tick(now = Date.now()) {
   dailyFollowups(now);
   for (const s of all('SELECT * FROM searches WHERE next_run IS NOT NULL AND next_run<=?', now)) {

@@ -9,6 +9,7 @@ import { extractText, getDocumentProxy } from 'unpdf';
 import { DATA, all, get, run, saveDetail } from './db.mjs';
 import { guard, noteTabs, nextRun, mcp, cleanJob, questionKey, asksSecret, emailIn, ownerOf, DEFAULT_MESSAGE } from './logic.mjs';
 import * as W from './worker.mjs';
+import * as PC from './pc.mjs';
 
 const PORT = Number(process.env.JH_PORT || 4717), ADMIN = PORT + 1, LAN = process.argv.includes('--lan');
 const adminBase = `http://127.0.0.1:${ADMIN}`;
@@ -18,7 +19,14 @@ if (process.env.JH_TEST) W.platforms.test = { name: 'Test site', test: true, ori
 const hash = t => createHash('sha256').update(t).digest('hex');
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const codes = new Map(); // pairing code -> { until, all }. The QR code and the short code for typing are one offer: using either ends both.
-let refreshing = null;
+let refreshing = null, show = 0, auto = { at: 0 };
+const local = req => req.headers.host === `127.0.0.1:${PORT}`; // opened on this PC, not from a phone
+const showing = req => local(req) && Date.now() - show < 15e3 ? show : undefined; // a notification was clicked: go to the questions
+const pcApp = async () => { if (Date.now() - auto.at > 30e3) auto = { at: Date.now(), installed: PC.installed(), autostart: await PC.autostart() }; return { installed: auto.installed, autostart: auto.autostart }; };
+function offer() {
+  const code = randomBytes(16).toString('hex'), short = Array.from({ length: 8 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[randomInt(31)]).join(''), o = { until: Date.now() + 120e3, all: [code, short] };
+  for (const [k, x] of codes) if (x.until < Date.now()) codes.delete(k); for (const c of o.all) codes.set(c, o); return { code, short };
+}
 
 const body = (req, max = 1e6) => new Promise((ok, no) => {
   const parts = []; let n = 0;
@@ -70,7 +78,18 @@ async function api(req, res) {
   const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
   if (!token || !run('UPDATE devices SET last_seen=? WHERE token_hash=?', Date.now(), hash(token)).changes) fail(401, 'This device is not paired');
 
+  if (p === '/api/pc' || p === '/api/pc/off') {
+    if (!local(req)) fail(403, 'Open this on the PC');
+    if (m === 'GET' && p === '/api/pc') { const [chrome, claude] = await Promise.all([PC.chromeOn(), PC.claude()]); return send(res, 200, { chrome, claude }); }
+    if (m === 'PUT' && p === '/api/pc') { await PC.setAutostart((await json(req)).autostart === true); auto.at = 0; return send(res, 200, {}); }
+    if (m === 'POST' && p === '/api/pc/off') {
+      const n = get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n;
+      if (n && (await json(req)).stop !== true) fail(409, 'Claude is working. Turning off stops it.');
+      send(res, 200, {}); return res.on('finish', turnOff);
+    }
+  }
   if (m === 'GET' && p === '/api/state') return send(res, 200, {
+    show: showing(req), pc_app: local(req) ? await pcApp() : undefined,
     pc: os.hostname(), platforms: Object.entries(W.platforms).map(([id, x]) => ({ id, name: x.name, ready: !!x.ready, apply: !!x.apply, lookup: !!x.lookup, reach: !!x.reach })),
     searches: all('SELECT s.*, r.name resume_name, b.name browser_name FROM searches s LEFT JOIN resumes r ON r.id=s.resume_id LEFT JOIN browsers b ON b.id=s.browser_id ORDER BY s.id DESC').map(s => ({ ...s, modes: JSON.parse(s.modes), accounts: s.accounts ? JSON.parse(s.accounts) : [{ platform: s.platform, email: s.email }] })),
     sessions: all(`SELECT id,kind,search_id,json_extract(config,'$.platform') platform,title,status,step,trigger,created,started,ended,CASE kind WHEN 'followup' THEN (SELECT count(*) FROM contacts c WHERE c.message_session=sessions.id AND c.status='messaged') WHEN 'lookup' THEN (SELECT count(*) FROM items i WHERE i.session_id=sessions.id) WHEN 'apply' THEN (SELECT count(*) FROM jobs j WHERE j.apply_session=sessions.id AND j.apply_status='applied') WHEN 'check' THEN (SELECT count(*) FROM jobs j WHERE j.review_session=sessions.id AND j.apply_status NOT IN ('review','reviewing')) ELSE (SELECT count(*) FROM jobs j WHERE j.session_id=sessions.id AND j.hidden=0) END jobs FROM sessions ORDER BY id DESC LIMIT 50`),
@@ -101,7 +120,7 @@ async function api(req, res) {
   }
   if (m === 'GET' && p === '/api/alerts') { // small answer for the Android app's background checks
     const since = Number(url.searchParams.get('since')) || 0, now = Date.now(), label = { done: 'finished', failed: 'failed', needs_you: 'needs you' };
-    return send(res, 200, { now, active: get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n, questions: all("SELECT id,session_id,question FROM questions WHERE status IN ('open','held') ORDER BY id").map(q => ({ ...q, id: String(q.id) })),
+    return send(res, 200, { now, show: showing(req), active: get("SELECT count(*) n FROM sessions WHERE status IN ('queued','running')").n, questions: all("SELECT id,session_id,question FROM questions WHERE status IN ('open','held') ORDER BY id").map(q => ({ ...q, id: String(q.id) })),
       sessions: all("SELECT id,title,status,substr(step,1,300) step FROM sessions s WHERE ended>? AND ended<=? AND status IN ('done','failed','needs_you') AND NOT (kind='check' AND status='done') AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.session_id=s.id AND q.status='open') ORDER BY id LIMIT 10", since, now).map(s => ({ ...s, label: label[s.status] })) });
   }
   if (m === 'GET' && p === '/api/applied') return send(res, 200, all("SELECT * FROM jobs WHERE apply_status='applied' ORDER BY applied_at DESC LIMIT 300"));
@@ -240,12 +259,14 @@ async function admin(req, res) {
     if (req.headers.origin !== adminBase) fail(403, 'Not allowed');
     run('DELETE FROM devices WHERE id=?', Number(r[1])); res.writeHead(303, { location: '/' }); return res.end();
   }
+  // The page on this PC connects itself through here. Only this PC can reach this port, and other sites cannot read the answer.
+  if (m === 'GET' && p === '/open') { res.writeHead(303, { location: `http://127.0.0.1:${PORT}/#pair=${offer().code}`, 'cache-control': 'no-store' }); return res.end(); }
+  if (m === 'POST' && p === '/show') { if (!req.headers['x-job-hunter']) fail(403, 'Not allowed'); show = Date.now(); return send(res, 200, {}); }
   if (m === 'GET' && p === '/') {
-    const base = await phoneUrl(), code = randomBytes(16).toString('hex'), short = Array.from({ length: 8 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[randomInt(31)]).join(''), offer = { until: Date.now() + 120e3, all: [code, short] };
-    for (const [k, o] of codes) if (o.until < Date.now()) codes.delete(k); for (const c of offer.all) codes.set(c, offer);
-    let qr = `<p>No phone address yet. Set up Tailscale (see README), then reload.</p><p><a href="http://127.0.0.1:${PORT}/#pair=${code}">Open Job Hunter on this PC</a></p>`;
+    const base = await phoneUrl(), { code, short } = offer();
+    let qr = `<p>No phone address yet. Set up Tailscale (see README), then reload.</p><p><a href="/open">Open Job Hunter on this PC</a></p>`;
     if (base) {
-      qr = `<div style="width:280px">${await QRCode.toString(`${base}/#pair=${code}`, { type: 'svg' })}</div><p>Scan with the phone within 2 minutes. Reload for a new code.</p><h2>iPhone or another computer</h2><p>Open <b>${esc(base)}</b> in its browser and type this code:</p><p style="font:600 32px ui-monospace,Consolas,monospace">${short.slice(0, 4)}-${short.slice(4)}</p><p><a href="${esc(base)}/#pair=${code}">Open Job Hunter on this PC</a></p>`; }
+      qr = `<div style="width:280px" data-link="${esc(base)}/#pair=${code}">${await QRCode.toString(`${base}/#pair=${code}`, { type: 'svg' })}</div><p>Scan with the phone within 2 minutes. Reload for a new code.</p><h2>iPhone or another computer</h2><p>Open <b>${esc(base)}</b> in its browser and type this code:</p><p style="font:600 32px ui-monospace,Consolas,monospace">${short.slice(0, 4)}-${short.slice(4)}</p><p><a href="/open">Open Job Hunter on this PC</a></p>`; }
     const devs = all('SELECT * FROM devices ORDER BY id').map(d => `<li>${esc(d.name)}, last seen ${new Date(d.last_seen).toLocaleString()} <form method="post" action="/remove/${d.id}" style="display:inline"><button>Remove</button></form></li>`).join('');
     return send(res, 200, `<!doctype html><meta charset="utf-8"><title>Job Hunter: pair a device</title><body style="font:16px system-ui;max-width:560px;margin:40px auto"><h1>Pair a device with ${esc(os.hostname())}</h1>${qr}<h2>Paired devices</h2><ul>${devs || '<li>None</li>'}</ul>`, 'text/html; charset=utf-8');
   }
@@ -254,9 +275,31 @@ async function admin(req, res) {
 }
 // Takes the port before touching any session, so a second start cannot disturb the one already running.
 const busy = e => { console.error(e.code === 'EADDRINUSE' ? `Job Hunter is already running on this PC. Pair a phone: ${adminBase}` : e); process.exit(1); };
-http.createServer(serve(api)).on('error', busy).listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
+const web = http.createServer(serve(api)), side = http.createServer(serve(admin));
+web.on('error', busy).listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
   W.recover();
-  http.createServer(serve(admin)).on('error', busy).listen(ADMIN, '127.0.0.1', () => { console.log(`Job Hunter is running. Pair a phone: ${adminBase}`); W.pump(); });
-  setInterval(() => { try { W.tick(); } catch (e) { console.error(e); } }, 15e3);
+  side.on('error', busy).listen(ADMIN, '127.0.0.1', () => { console.log(`Job Hunter is running. Pair a phone: ${adminBase}`); W.pump(); });
+  let opened = 0; const round = Number(process.env.JH_TICK || 15e3);
+  setInterval(async () => { try {
+    // A scheduled search needs Chrome. If it is closed, open it and give it one full round to get ready.
+    if (Date.now() - opened < round * 0.9) return;
+    if (PC.installed() && Date.now() - opened > 10 * 60e3 && W.due() && !await PC.chromeOn() && PC.openChrome()) { opened = Date.now(); return; }
+    W.tick();
+  } catch (e) { console.error(e); } }, round);
+  // Windows notifications for what needs the user. Only new things: a restart does not repeat old ones.
+  let q = get('SELECT coalesce(max(id),0) n FROM questions').n, since = Date.now();
+  setInterval(() => { try {
+    const now = Date.now(), asked = all("SELECT id,question,status FROM questions WHERE id>? ORDER BY id", q), stuck = all("SELECT title,step FROM sessions s WHERE status='needs_you' AND ended>? AND ended<=? AND NOT EXISTS(SELECT 1 FROM questions x WHERE x.session_id=s.id AND x.status IN ('open','held'))", since, now);
+    since = now; q = asked.at(-1)?.id ?? q; if (!PC.installed()) return;
+    const waiting = asked.filter(x => ['open', 'held'].includes(x.status)), tell = (a, b) => PC.notify(a, b.slice(0, 200)).catch(e => console.error('No notification:', e.message));
+    if (waiting.length) tell(waiting.length > 1 ? `Claude has ${waiting.length} questions` : 'Claude needs an answer', waiting[0].question);
+    for (const s of stuck.slice(0, 3)) tell('Needs you: ' + s.title, s.step);
+  } catch (e) { console.error(e); } }, 3000);
 });
+function turnOff() {
+  web.close(); side.close(); web.closeAllConnections(); side.closeAllConnections();
+  // Waiting sessions first, so none of them starts when a running one ends.
+  for (const st of ['queued', 'running']) for (const s of all('SELECT id FROM sessions WHERE status=?', st)) W.stopSession(s.id);
+  setTimeout(() => process.exit(0), 1500);
+}
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { W.stopAll(); setTimeout(() => process.exit(0), 1500); });
