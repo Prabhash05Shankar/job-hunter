@@ -35,7 +35,7 @@ const cmd = process.argv[2];
 if (cmd === 'install') {
   mkdirSync(DATA, { recursive: true });
   try { await run(TAILSCALE, ['serve', '--bg', '--set-path=/starter', `http://127.0.0.1:${STARTER}`], { windowsHide: true, timeout: 30e3 }); }
-  catch (e) { console.error('Tailscale could not be set up. Do step 4 of the README first, then run this again.\n' + (e.stderr || e.message)); process.exit(1); }
+  catch (e) { console.error('Tailscale could not be set up. Do steps 1 and 2 of docs/PHONE.md first, then run this again.\n' + (e.stderr || e.message)); process.exit(1); }
   // conhost --headless runs it without a window.
   const me = path.join(HERE, 'starter.mjs'); await run('reg', ['add', RUN, '/v', NAME, '/t', 'REG_SZ', '/d', `conhost.exe --headless "${process.execPath}" "${me}"`, '/f'], { windowsHide: true });
   if (!await open(STARTER)) spawn(process.execPath, [me], { detached: true, windowsHide: true, stdio: 'ignore', env: cleanEnv() }).unref();

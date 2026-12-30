@@ -264,7 +264,7 @@ async function admin(req, res) {
   if (m === 'POST' && p === '/show') { if (!req.headers['x-job-hunter']) fail(403, 'Not allowed'); show = Date.now(); return send(res, 200, {}); }
   if (m === 'GET' && p === '/') {
     const base = await phoneUrl(), { code, short } = offer();
-    let qr = `<p>No phone address yet. Set up Tailscale (see README), then reload.</p><p><a href="/open">Open Job Hunter on this PC</a></p>`;
+    let qr = `<p>No phone address yet. Set up Tailscale (see docs/PHONE.md), then reload.</p><p><a href="/open">Open Job Hunter on this PC</a></p>`;
     if (base) {
       qr = `<div style="width:280px" data-link="${esc(base)}/#pair=${code}">${await QRCode.toString(`${base}/#pair=${code}`, { type: 'svg' })}</div><p>Scan with the phone within 2 minutes. Reload for a new code.</p><h2>iPhone or another computer</h2><p>Open <b>${esc(base)}</b> in its browser and type this code:</p><p style="font:600 32px ui-monospace,Consolas,monospace">${short.slice(0, 4)}-${short.slice(4)}</p><p><a href="/open">Open Job Hunter on this PC</a></p>`; }
     const devs = all('SELECT * FROM devices ORDER BY id').map(d => `<li>${esc(d.name)}, last seen ${new Date(d.last_seen).toLocaleString()} <form method="post" action="/remove/${d.id}" style="display:inline"><button>Remove</button></form></li>`).join('');
